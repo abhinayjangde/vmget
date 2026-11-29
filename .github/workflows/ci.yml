@@ -78,6 +78,10 @@ jobs:
           uv run python -c "import vmget; print(f'vmget version: {vmget.__version__}')"
         continue-on-error: true
 
+      - name: Run type checks
+        run: |
+          uv run mypy
+
   build:
     name: Build executables
     needs: [test]

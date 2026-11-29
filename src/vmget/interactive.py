@@ -1,13 +1,12 @@
 """Interactive mode for vmget CLI."""
 
-import sys
 from vmget.config import (
-    SUPPORTED_FORMATS,
     SUPPORTED_QUALITIES,
     VIDEO_FORMATS,
     AUDIO_FORMATS,
 )
-from vmget.colors import info, success, warning, error, highlight, bold
+from vmget.colors import info, warning, error, highlight, bold
+from vmget.models import InteractiveOptions
 
 
 def prompt_input(message: str, default: str | None = None) -> str:
@@ -88,11 +87,11 @@ def prompt_yes_no(message: str, default: bool = True) -> bool:
         raise KeyboardInterrupt
 
 
-def run_interactive_mode() -> dict | None:
+def run_interactive_mode() -> InteractiveOptions | None:
     """Run interactive mode to gather download options.
 
     Returns:
-        Dictionary with download options, or None if cancelled
+        InteractiveOptions, or None if cancelled
     """
     print()
     print(bold(highlight("╔══════════════════════════════════════════════════╗")))
@@ -170,13 +169,13 @@ def run_interactive_mode() -> dict | None:
             print(warning("Download cancelled."))
             return None
 
-        return {
-            "url": url,
-            "format": file_format,
-            "quality": quality,
-            "output_dir": output_dir,
-            "thumbnail": thumbnail,
-        }
+        return InteractiveOptions(
+            url=url,
+            file_format=file_format,
+            quality=quality,
+            output_dir=output_dir,
+            write_thumbnail=thumbnail,
+        )
 
     except KeyboardInterrupt:
         print()

@@ -3,10 +3,14 @@
 import os
 import re
 import shutil
+import http.client
+import logging
 import urllib.parse
 import urllib.request
 from urllib.error import URLError
 from vmget.config import SAFE_FILENAME_CHARS
+
+logger = logging.getLogger(__name__)
 
 
 def sanitize_filename(filename: str) -> str:
@@ -108,6 +112,10 @@ def ensure_directory(path: str) -> bool:
         print(f"{info('Created directory:')} {highlight(path)}")
         return True
     except OSError as e:
+        logger.error(
+            "output_directory_creation_failed",
+            extra={"event_data": {"error_type": type(e).__name__}},
+        )
         from vmget.colors import print_error
 
         print_error(f"Error: Could not create directory '{path}': {e}")
@@ -132,11 +140,12 @@ def format_size(bytes_size: int) -> str:
     Returns:
         Human-readable size string (e.g., "1.5 MB")
     """
+    size: float = bytes_size
     for unit in ["B", "KB", "MB", "GB", "TB"]:
-        if bytes_size < 1024:
-            return f"{bytes_size:.1f} {unit}"
-        bytes_size /= 1024
-    return f"{bytes_size:.1f} PB"
+        if size < 1024:
+            return f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} PB"
 
 
 def is_playlist_url(url: str) -> bool:
@@ -202,10 +211,23 @@ def read_urls_from_file(filepath: str) -> list[str]:
                 if line and not line.startswith("#"):
                     urls.append(line)
     except FileNotFoundError:
+        logger.error(
+            "url_file_not_found",
+            extra={"event_data": {"file_name": os.path.basename(filepath)}},
+        )
         from vmget.colors import print_error
 
         print_error(f"Error: File not found: {filepath}")
     except IOError as e:
+        logger.error(
+            "url_file_read_failed",
+            extra={
+                "event_data": {
+                    "file_name": os.path.basename(filepath),
+                    "error_type": type(e).__name__,
+                }
+            },
+        )
         from vmget.colors import print_error
 
         print_error(f"Error reading file {filepath}: {e}")
@@ -233,8 +255,10 @@ def expand_url(url: str) -> str:
         "t.co",
     }
 
+    host = None
     try:
         parsed = urllib.parse.urlparse(url)
+        host = parsed.netloc
         if parsed.netloc.lower() in known_shorteners or any(
             parsed.netloc.lower().endswith("." + s) for s in known_shorteners
         ):
@@ -253,9 +277,15 @@ def expand_url(url: str) -> str:
                         f"{info('Expanded URL:')} {highlight(url)} -> {highlight(expanded)}"
                     )
                     return expanded
-    except URLError:
-        pass
-    except Exception:
-        pass
+    except (URLError, http.client.HTTPException, OSError, ValueError) as exc:
+        logger.warning(
+            "short_url_expansion_failed",
+            extra={
+                "event_data": {
+                    "host": host,
+                    "error_type": type(exc).__name__,
+                }
+            },
+        )
 
     return url

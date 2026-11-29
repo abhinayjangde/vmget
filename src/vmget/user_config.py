@@ -1,6 +1,7 @@
 """User configuration file handling for vmget."""
 
 import os
+import logging
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,6 +12,8 @@ from vmget.config import (
     SUPPORTED_FORMATS,
     SUPPORTED_QUALITIES,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -202,6 +205,15 @@ def load_config() -> UserConfig:
                 if errors:
                     from vmget.colors import print_warning
 
+                    logger.warning(
+                        "config_validation_failed",
+                        extra={
+                            "event_data": {
+                                "config_name": config_path.name,
+                                "error_count": len(errors),
+                            }
+                        },
+                    )
                     print_warning(f"Warning: Config file {config_path} has issues:")
                     for err in errors:
                         print_warning(f"  - {err}")
@@ -219,9 +231,18 @@ def load_config() -> UserConfig:
 
                 return config
 
-            except Exception as e:
+            except (OSError, UnicodeError, ValueError) as e:
                 from vmget.colors import print_warning
 
+                logger.warning(
+                    "config_load_failed",
+                    extra={
+                        "event_data": {
+                            "config_name": config_path.name,
+                            "error_type": type(e).__name__,
+                        }
+                    },
+                )
                 print_warning(f"Warning: Could not load config from {config_path}: {e}")
 
     return config

@@ -1,6 +1,7 @@
 """Tests for vmget CLI module."""
 
 import pytest
+import json
 from unittest.mock import patch, MagicMock
 
 from vmget.cli import create_parser, main
@@ -171,6 +172,12 @@ class TestCreateParser:
         )
 
         assert args.quality == "720p"
+
+    def test_verbose_and_quiet_are_mutually_exclusive(self):
+        parser = create_parser()
+
+        with pytest.raises(SystemExit):
+            parser.parse_args(["--verbose", "--quiet"])
 
 
 class TestMain:
@@ -503,3 +510,40 @@ class TestMain:
         mock_download.assert_called_once()
         call_args = mock_download.call_args
         assert call_args.kwargs["write_thumbnail"] is False
+
+    @patch("vmget.cli.download_content", return_value=True)
+    @patch("vmget.cli.check_ffmpeg", return_value=True)
+    @patch("vmget.cli.load_config")
+    def test_quiet_suppresses_normal_download_output(
+        self, mock_load_config, mock_ffmpeg, mock_download, capsys
+    ):
+        mock_load_config.side_effect = lambda: (
+            print("config warning") or UserConfig()
+        )
+        with patch(
+            "sys.argv", ["vmget", "https://youtube.com/watch?v=test", "--quiet"]
+        ):
+            result = main()
+
+        assert result == 0
+        assert capsys.readouterr().out == ""
+
+    @patch("vmget.cli.download_content", return_value=True)
+    @patch("vmget.cli.check_ffmpeg", return_value=True)
+    def test_verbose_emits_structured_logs(
+        self, mock_ffmpeg, mock_download, capsys
+    ):
+        with patch(
+            "sys.argv", ["vmget", "https://youtube.com/watch?v=test", "--verbose"]
+        ):
+            result = main()
+
+        assert result == 0
+        log_records = [
+            json.loads(line) for line in capsys.readouterr().err.splitlines()
+        ]
+        assert any(
+            record["event"] == "download_request_accepted"
+            and record["context"]["url_count"] == 1
+            for record in log_records
+        )

@@ -32,7 +32,7 @@ def supports_color() -> bool:
             # Enable ANSI escape codes on Windows
             kernel32.SetConsoleMode(kernel32.GetStdHandle(-11), 7)
             return True
-        except Exception:
+        except (AttributeError, ImportError, OSError):
             # Check for Windows Terminal or VS Code
             if os.environ.get("WT_SESSION") or os.environ.get("TERM_PROGRAM"):
                 return True

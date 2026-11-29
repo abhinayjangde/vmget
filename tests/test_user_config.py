@@ -12,6 +12,7 @@ from vmget.user_config import (
     get_sample_config,
     _parse_toml_simple,
 )
+from vmget.logging_utils import configure_logging
 
 
 class TestUserConfig:
@@ -165,6 +166,19 @@ class TestLoadConfig:
 
         # Should return defaults
         assert config.format == "mp4"
+
+    def test_malformed_config_is_reported_and_defaults_are_used(
+        self, tmp_path, capsys
+    ):
+        config_file = tmp_path / "broken.toml"
+        config_file.write_text('format = "mp4')
+        configure_logging(verbose=True)
+
+        with patch("vmget.user_config.get_config_paths", return_value=[config_file]):
+            config = load_config()
+
+        assert config.format == "mp4"
+        assert "config_load_failed" in capsys.readouterr().err
 
 
 class TestGetSampleConfig:

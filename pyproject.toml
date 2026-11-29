@@ -36,6 +36,7 @@ dev = [
     "pytest-cov>=4.0.0",
     "pytest-mock>=3.12.0",
     "pyinstaller>=6.0.0",
+    "mypy>=1.13",
 ]
 
 [project.urls]
@@ -55,6 +56,13 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
 addopts = "-v --tb=short"
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = "src"
+files = ["src/vmget"]
+ignore_missing_imports = true
+check_untyped_defs = true
 
 [tool.coverage.run]
 source = ["src/vmget"]

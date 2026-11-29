@@ -14,6 +14,7 @@ A fast and simple command-line tool for downloading videos and audio from YouTub
 - Progress bar with download speed and ETA
 - Thumbnail saving option
 - Resumable downloads and a download archive to skip previously downloaded items
+- Structured JSON diagnostic logs with verbose and quiet modes
 
 ## Installation
 
@@ -105,6 +106,12 @@ vmget "URL" mp4 --download-archive ./downloaded.txt
 
 # Disable progress bar
 vmget "URL" mp4 --no-progress
+
+# Emit structured diagnostic logs
+vmget "URL" mp4 --verbose
+
+# Suppress normal output while preserving errors
+vmget "URL" mp4 --quiet
 ```
 
 ### Multiple URLs
@@ -197,7 +204,7 @@ thumbnail = false
 ```
 usage: vmget [-h] [-F FORMAT] [-q QUALITY] [-f FILE] [-o DIR] [--items RANGE]
              [--no-resume] [--download-archive FILE] [--no-playlist]
-             [--no-progress] [--thumbnail] [-i]
+             [--no-progress] [--verbose | --quiet] [--thumbnail] [-i]
              [--show-config] [-v]
              [url ...]
 
@@ -216,6 +223,8 @@ options:
                         File recording downloaded items to skip on future runs
   --no-playlist         Download only the video, not the playlist
   --no-progress         Disable progress bar display
+  --verbose             Emit structured diagnostic logs as JSON lines
+  --quiet               Suppress normal output while preserving errors
   --thumbnail           Save video thumbnail as JPG file
   -i, --interactive     Run in interactive mode
   --show-config         Show sample configuration file and exit
@@ -314,6 +323,7 @@ Pull requests are welcome! Please ensure:
 1. Code follows existing style
 2. Tests pass: `pytest tests/`
 3. New features include tests
+4. Type checks pass: `uv run --extra dev mypy`
 
 ## License
 

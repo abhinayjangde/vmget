@@ -86,7 +86,7 @@ class TestPromptYesNo:
 class TestRunInteractiveMode:
     """Tests for run_interactive_mode function."""
 
-    def test_returns_dict_on_success(self):
+    def test_returns_typed_options_on_success(self):
         inputs = iter(
             [
                 "https://youtube.com/watch?v=test",  # URL
@@ -102,9 +102,9 @@ class TestRunInteractiveMode:
             result = run_interactive_mode()
 
         assert result is not None
-        assert result["url"] == "https://youtube.com/watch?v=test"
-        assert result["format"] == "mp4"
-        assert result["quality"] == "720p"
+        assert result.url == "https://youtube.com/watch?v=test"
+        assert result.file_format == "mp4"
+        assert result.quality == "720p"
 
     def test_returns_none_on_cancel(self):
         with patch("builtins.input", side_effect=KeyboardInterrupt):
@@ -130,8 +130,9 @@ class TestRunInteractiveMode:
         with patch("builtins.input", lambda _: next(inputs)):
             result = run_interactive_mode()
 
-        assert result["format"] == "mp3"
-        assert result["quality"] is None  # Audio doesn't have quality
+        assert result is not None
+        assert result.file_format == "mp3"
+        assert result.quality is None
 
     def test_returns_none_when_not_proceeding(self):
         inputs = iter(

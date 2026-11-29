@@ -16,6 +16,7 @@ from vmget.utils import (
     read_urls_from_file,
     expand_url,
 )
+from vmget.logging_utils import configure_logging
 
 
 class TestSanitizeFilename:
@@ -294,11 +295,13 @@ class TestExpandUrl:
         assert result == "https://youtube.com/watch?v=abc123"
 
     @patch("urllib.request.urlopen")
-    def test_returns_original_on_error(self, mock_urlopen):
-        mock_urlopen.side_effect = Exception("Network error")
+    def test_returns_original_and_logs_on_network_error(self, mock_urlopen, capsys):
+        configure_logging(verbose=True)
+        mock_urlopen.side_effect = OSError("Network error")
 
         result = expand_url("https://amzn.in/d/02wl4mYI")
         assert result == "https://amzn.in/d/02wl4mYI"
+        assert "short_url_expansion_failed" in capsys.readouterr().err
 
     @patch("urllib.request.urlopen")
     def test_handles_no_redirect(self, mock_urlopen):

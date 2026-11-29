@@ -2,6 +2,9 @@
 
 import os
 import sys
+import logging
+from collections.abc import Mapping
+from typing import Any
 from yt_dlp import YoutubeDL
 import yt_dlp
 
@@ -22,6 +25,7 @@ from vmget.utils import (
     parse_playlist_items,
     validate_url,
 )
+from vmget.models import DownloadSummary, PlaylistInfo, VideoInfo
 from vmget.colors import (
     success,
     error,
@@ -36,6 +40,8 @@ from vmget.colors import (
     print_info,
     Colors,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ProgressHook:
@@ -132,63 +138,46 @@ class ProgressHook:
             print(f"  {success('✓')} Downloaded: {highlight(filename)}")
 
 
-def get_playlist_info(url: str) -> dict | None:
-    """Extract playlist information without downloading.
+def get_media_info(url: str) -> VideoInfo | PlaylistInfo | None:
+    """Extract typed video or playlist information without downloading."""
+    ydl_opts = {"quiet": True, "extract_flat": True, "no_warnings": True}
+    with YoutubeDL(ydl_opts) as ydl:
+        raw_info = ydl.extract_info(url, download=False)
 
-    Args:
-        url: URL to check for playlist
-
-    Returns:
-        Playlist info dict if it's a playlist, None otherwise
-    """
-    ydl_opts = {
-        "quiet": True,
-        "extract_flat": True,
-        "no_warnings": True,
-    }
-
-    try:
-        with YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-            if info and info.get("_type") == "playlist":
-                return info
-            return None
-    except Exception:
+    if not isinstance(raw_info, Mapping):
         return None
+    if raw_info.get("_type") == "playlist":
+        logger.debug(
+            "media_metadata_extracted",
+            extra={"event_data": {"media_type": "playlist"}},
+        )
+        return PlaylistInfo.from_yt_dlp(raw_info)
+    logger.debug(
+        "media_metadata_extracted",
+        extra={"event_data": {"media_type": "video"}},
+    )
+    return VideoInfo.from_yt_dlp(raw_info)
 
 
-def get_video_info(url: str) -> dict | None:
-    """Extract video information without downloading.
-
-    Args:
-        url: Video URL
-
-    Returns:
-        Video info dict or None on error
-    """
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-    }
-
-    try:
-        with YoutubeDL(ydl_opts) as ydl:
-            return ydl.extract_info(url, download=False)
-    except Exception:
-        return None
+def get_playlist_info(url: str) -> PlaylistInfo | None:
+    """Extract playlist information without downloading."""
+    info = get_media_info(url)
+    return info if isinstance(info, PlaylistInfo) else None
 
 
-def display_video_info(info_dict: dict) -> None:
-    """Display video information before downloading.
+def get_video_info(url: str) -> VideoInfo | None:
+    """Extract video information without downloading."""
+    info = get_media_info(url)
+    return info if isinstance(info, VideoInfo) else None
 
-    Args:
-        info_dict: Video info dictionary from yt-dlp
-    """
-    title = info_dict.get("title", "Unknown")
-    duration = info_dict.get("duration")
-    uploader = info_dict.get("uploader", info_dict.get("channel"))
-    view_count = info_dict.get("view_count")
-    filesize = info_dict.get("filesize") or info_dict.get("filesize_approx")
+
+def display_video_info(video_info: VideoInfo) -> None:
+    """Display video information before downloading."""
+    title = video_info.title
+    duration = video_info.duration
+    uploader = video_info.uploader or video_info.channel
+    view_count = video_info.view_count
+    filesize = video_info.filesize
 
     print()
     print(f"  {bold('Title:')}    {highlight(title)}")
@@ -231,7 +220,7 @@ def build_ydl_options(
     progress_hook: ProgressHook | None = None,
     resume_download: bool = True,
     download_archive: str | None = None,
-) -> dict:
+) -> dict[str, Any]:
     """Build yt-dlp options dictionary.
 
     Args:
@@ -255,7 +244,7 @@ def build_ydl_options(
         outtmpl = os.path.join(output_dir, "%(title)s [%(id)s].%(ext)s")
 
     # Base options
-    ydl_opts = {
+    ydl_opts: dict[str, Any] = {
         "outtmpl": outtmpl,
         "quiet": True,
         "no_warnings": True,
@@ -438,16 +427,35 @@ def download_content(
         print(f"{info('No quality specified, defaulting to')} {highlight(quality)}")
 
     # Check if URL is a playlist
-    playlist_info = None if no_playlist else get_playlist_info(url)
+    try:
+        media_info = get_media_info(url)
+    except (
+        yt_dlp.utils.DownloadError,
+        yt_dlp.utils.ExtractorError,
+        OSError,
+        ValueError,
+    ) as exc:
+        logger.warning(
+            "metadata_extraction_failed",
+            extra={"event_data": {"error_type": type(exc).__name__}},
+        )
+        print_error(f"\nCould not retrieve media information: {exc}")
+        return False
+
+    playlist_info = (
+        media_info
+        if isinstance(media_info, PlaylistInfo) and not no_playlist
+        else None
+    )
 
     if playlist_items and not playlist_info:
         print_error("Error: --items can only be used with a playlist URL.")
         return False
 
     if playlist_info:
-        playlist_title = playlist_info.get("title", "Unknown Playlist")
-        video_count = len(playlist_info.get("entries") or [])
-        total_entries = playlist_info.get("playlist_count") or video_count
+        playlist_title = playlist_info.title
+        video_count = playlist_info.entry_count
+        total_entries = playlist_info.total_items
         if playlist_items and total_entries:
             requested_ranges = parse_playlist_items(playlist_items)
             if any(end > total_entries for _, end in requested_ranges):
@@ -461,17 +469,15 @@ def download_content(
 
         # Create subfolder for playlist
         safe_title = sanitize_filename(playlist_title)
-        playlist_id = playlist_info.get("id")
+        playlist_id = playlist_info.playlist_id
         if playlist_id:
             safe_title = f"{safe_title} [{sanitize_filename(str(playlist_id))}]"
         output_dir = os.path.join(output_dir, safe_title)
         if not ensure_directory(output_dir):
             return False
     else:
-        # Fetch and display video info for single videos
-        video_info = get_video_info(url)
-        if video_info:
-            display_video_info(video_info)
+        if isinstance(media_info, VideoInfo):
+            display_video_info(media_info)
 
     # Create progress hook to track downloaded files
     progress_hook = ProgressHook(
@@ -500,6 +506,16 @@ def download_content(
         print(f"{info('Downloading playlist items:')} {highlight(playlist_items)}")
 
     def report_failure(message: str) -> None:
+        logger.error(
+            "download_failed",
+            extra={
+                "event_data": {
+                    "file_format": file_format,
+                    "error_count": progress_hook.error_count,
+                    "completed_files": len(progress_hook.downloaded_files),
+                }
+            },
+        )
         if progress_hook.downloaded_files:
             error_summary = (
                 f"{progress_hook.error_count} progress-hook error(s) reported."
@@ -528,6 +544,15 @@ def download_content(
             )
             print(f"{info('Format:')} {format_display}")
             print()
+            logger.info(
+                "download_started",
+                extra={
+                    "event_data": {
+                        "file_format": file_format,
+                        "is_playlist": playlist_info is not None,
+                    }
+                },
+            )
             result = ydl.download([url])
             if result != 0 or progress_hook.error_count:
                 report_failure(f"\nDownload ended with exit code {result}.")
@@ -537,6 +562,15 @@ def download_content(
             print()
             print_success("Download completed successfully!")
             print(f"{info('Saved to:')} {highlight(os.path.abspath(output_dir))}")
+            logger.info(
+                "download_completed",
+                extra={
+                    "event_data": {
+                        "file_format": file_format,
+                        "completed_files": len(progress_hook.downloaded_files),
+                    }
+                },
+            )
 
             # List downloaded files if available
             if progress_hook and progress_hook.downloaded_files:
@@ -552,13 +586,14 @@ def download_content(
         report_failure(f"\nExtractor error (invalid URL or unsupported site): {e}")
         return False
     except KeyboardInterrupt:
+        logger.warning("download_interrupted")
         if progress_hook.downloaded_files:
             report_failure("\nDownload cancelled by user.")
         else:
             print_warning("\n\nDownload cancelled by user.")
         return False
-    except Exception as e:
-        report_failure(f"\nUnexpected error: {e}")
+    except OSError as e:
+        report_failure(f"\nDownload I/O error: {e}")
         return False
 
 
@@ -594,7 +629,7 @@ def download_multiple(
     total = len(urls)
     successful = 0
     failed = 0
-    failed_urls = []
+    failed_urls: list[str] = []
 
     print(f"{info('Downloading')} {highlight(str(total))} {info('URL(s)...')}")
     print(bold("─" * 50))
@@ -632,4 +667,18 @@ def download_multiple(
         for failed_url in failed_urls:
             print_error(f"  - {failed_url}")
 
-    return successful, failed
+    summary = DownloadSummary(
+        successful=successful,
+        failed=failed,
+        failed_urls=tuple(failed_urls),
+    )
+    logger.info(
+        "download_batch_completed",
+        extra={
+            "event_data": {
+                "successful": summary.successful,
+                "failed": summary.failed,
+            }
+        },
+    )
+    return summary.successful, summary.failed
