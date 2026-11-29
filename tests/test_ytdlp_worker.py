@@ -127,3 +127,34 @@ def test_worker_rejects_output_paths_outside_the_download_directory(
     assert ytdlp_worker.main() == 0
     events = [json.loads(line) for line in output.getvalue().splitlines()]
     assert events[0] == {"type": "rejected", "reason": "unsafe_output_path"}
+
+
+def test_metadata_worker_applies_proxy_and_browser_cookies(monkeypatch):
+    mock_ydl = MagicMock()
+    mock_ydl.__enter__.return_value = mock_ydl
+    mock_ydl.__exit__.return_value = False
+    mock_ydl.extract_info.return_value = {"id": "abc", "title": "Private"}
+    youtube_dl = MagicMock(return_value=mock_ydl)
+    monkeypatch.setattr(ytdlp_worker.yt_dlp, "YoutubeDL", youtube_dl)
+    monkeypatch.setattr(
+        "sys.stdin",
+        io.StringIO(
+            json.dumps(
+                {
+                    "mode": "metadata",
+                    "url": "https://example.com/private",
+                    "options": {
+                        "proxy": "http://localhost:8080",
+                        "cookiesfrombrowser": ["firefox", None, None, None],
+                    },
+                }
+            )
+        ),
+    )
+    output = io.StringIO()
+    monkeypatch.setattr("sys.stdout", output)
+
+    assert ytdlp_worker.main() == 0
+    options = youtube_dl.call_args.args[0]
+    assert options["proxy"] == "http://localhost:8080"
+    assert options["cookiesfrombrowser"] == ["firefox", None, None, None]

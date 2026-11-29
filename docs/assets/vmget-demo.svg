@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="560" viewBox="0 0 960 560" role="img" aria-labelledby="title desc">
+  <title id="title">VMGET terminal demo</title>
+  <desc id="desc">An example terminal session downloading a video with VMGET.</desc>
+  <rect width="960" height="560" rx="18" fill="#090d1a"/>
+  <rect x="0" y="0" width="960" height="46" rx="18" fill="#171c2d"/>
+  <rect x="0" y="28" width="960" height="18" fill="#171c2d"/>
+  <circle cx="27" cy="23" r="7" fill="#ff6b6b"/>
+  <circle cx="52" cy="23" r="7" fill="#ffc857"/>
+  <circle cx="77" cy="23" r="7" fill="#45d483"/>
+  <text x="480" y="28" fill="#9ea7b8" font-family="ui-monospace,SFMono-Regular,Consolas,monospace" font-size="14" text-anchor="middle">terminal - vmget</text>
+  <g fill="#e7ecf5" font-family="ui-monospace,SFMono-Regular,Consolas,monospace" font-size="20">
+    <text x="38" y="92"><tspan fill="#67d5b5">$</tspan> vmget "https://youtu.be/VIDEO_ID" mp4 1080p</text>
+    <text x="38" y="132" fill="#9aa4b7">Fetching video information...</text>
+    <text x="38" y="172"><tspan fill="#67d5b5">✓</tspan> Title: City Lights</text>
+    <text x="38" y="210" fill="#9aa4b7">Channel: Example Studio</text>
+    <text x="38" y="248" fill="#9aa4b7">Duration: 03:42</text>
+  </g>
+  <rect x="38" y="290" width="884" height="22" rx="11" fill="#252d42"/>
+  <rect x="38" y="290" width="744" height="22" rx="11" fill="#67d5b5"/>
+  <text x="38" y="350" fill="#dfe6f2" font-family="ui-monospace,SFMono-Regular,Consolas,monospace" font-size="18">84% | 96.2 MB/114.5 MB | 8.4 MB/s | ETA 00:04</text>
+  <text x="38" y="410" fill="#67d5b5" font-family="ui-monospace,SFMono-Regular,Consolas,monospace" font-size="20">✓ Downloaded: City Lights [VIDEO_ID].mp4</text>
+  <text x="38" y="450" fill="#9aa4b7" font-family="ui-monospace,SFMono-Regular,Consolas,monospace" font-size="18">Saved to ./downloads</text>
+  <text x="38" y="510" fill="#e7ecf5" font-family="ui-monospace,SFMono-Regular,Consolas,monospace" font-size="20"><tspan fill="#67d5b5">$</tspan></text>
+  <rect x="58" y="493" width="12" height="20" fill="#67d5b5"/>
+</svg>

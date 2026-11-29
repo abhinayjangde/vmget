@@ -15,6 +15,7 @@ class VideoInfo:
     channel: str | None = None
     view_count: int | None = None
     filesize: int | None = None
+    extractor_key: str | None = None
 
     @classmethod
     def from_yt_dlp(cls, data: Mapping[str, object]) -> "VideoInfo":
@@ -25,6 +26,7 @@ class VideoInfo:
         channel = data.get("channel")
         view_count = data.get("view_count")
         filesize = data.get("filesize") or data.get("filesize_approx")
+        extractor_key = data.get("extractor_key")
         return cls(
             title=title if isinstance(title, str) else "Unknown",
             video_id=video_id if isinstance(video_id, str) else None,
@@ -33,6 +35,7 @@ class VideoInfo:
             channel=channel if isinstance(channel, str) else None,
             view_count=view_count if isinstance(view_count, int) else None,
             filesize=filesize if isinstance(filesize, int) else None,
+            extractor_key=extractor_key if isinstance(extractor_key, str) else None,
         )
 
 
@@ -44,6 +47,7 @@ class PlaylistInfo:
     playlist_id: str | None
     entry_count: int
     total_items: int
+    extractor_key: str | None = None
 
     @classmethod
     def from_yt_dlp(cls, data: Mapping[str, object]) -> "PlaylistInfo":
@@ -57,11 +61,13 @@ class PlaylistInfo:
         )
         title = data.get("title")
         playlist_id = data.get("id")
+        extractor_key = data.get("extractor_key")
         return cls(
             title=title if isinstance(title, str) else "Unknown Playlist",
             playlist_id=playlist_id if isinstance(playlist_id, str) else None,
             entry_count=entry_count,
             total_items=total_items,
+            extractor_key=extractor_key if isinstance(extractor_key, str) else None,
         )
 
 
@@ -90,6 +96,19 @@ class DownloadRequest:
     write_thumbnail: bool = False
     resume_download: bool = True
     download_archive: str | None = None
+    audio_quality: str = "192"
+    write_subtitles: bool = False
+    embed_subtitles: bool = False
+    subtitle_languages: str = "en.*,en"
+    embed_metadata: bool = False
+    embed_thumbnail: bool = False
+    concurrent_fragments: int = 1
+    concurrent_downloads: int = 1
+    rate_limit: str | None = None
+    proxy: str | None = None
+    cookies_from_browser: str | None = None
+    dry_run: bool = False
+    json_output: bool = False
 
 
 @dataclass(frozen=True)

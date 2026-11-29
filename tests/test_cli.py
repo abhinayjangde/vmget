@@ -5,6 +5,7 @@ import json
 from unittest.mock import patch
 
 from vmget.cli import create_parser, main
+from vmget.models import InteractiveOptions
 from vmget.user_config import UserConfig
 
 
@@ -179,6 +180,44 @@ class TestCreateParser:
         with pytest.raises(SystemExit):
             parser.parse_args(["--verbose", "--quiet"])
 
+    def test_parser_accepts_new_download_options(self):
+        args = create_parser().parse_args(
+            [
+                "https://example.com/video",
+                "--audio-quality",
+                "320K",
+                "--subtitles",
+                "--embed-subs",
+                "--sub-langs",
+                "fr,en",
+                "--embed-metadata",
+                "--embed-thumbnail",
+                "--concurrent-downloads",
+                "3",
+                "-N",
+                "4",
+                "--limit-rate",
+                "2M",
+                "--proxy",
+                "http://localhost:8080",
+                "--cookies-from-browser",
+                "firefox",
+                "--dry-run",
+                "--json",
+            ]
+        )
+
+        assert args.audio_quality == "320K"
+        assert args.subtitles and args.embed_subs
+        assert args.sub_langs == "fr,en"
+        assert args.embed_metadata and args.embed_thumbnail
+        assert args.concurrent_downloads == 3
+        assert args.concurrent_fragments == 4
+        assert args.limit_rate == "2M"
+        assert args.proxy == "http://localhost:8080"
+        assert args.cookies_from_browser == "firefox"
+        assert args.dry_run and args.json_output
+
 
 class TestMain:
     """Tests for main function."""
@@ -254,7 +293,128 @@ class TestMain:
             write_thumbnail=True,
             resume_download=True,
             download_archive=None,
+            audio_quality="192",
+            write_subtitles=False,
+            embed_subtitles=False,
+            subtitle_languages="en.*,en",
+            embed_metadata=False,
+            embed_thumbnail=False,
+            concurrent_fragments=1,
+            rate_limit=None,
+            proxy=None,
+            cookies_from_browser=None,
         )
+
+    @patch("vmget.cli.download_content", return_value=True)
+    @patch("vmget.cli.check_ffmpeg", return_value=True)
+    def test_main_passes_new_download_settings(
+        self, mock_ffmpeg, mock_download
+    ):
+        with patch(
+            "sys.argv",
+            [
+                "vmget",
+                "https://example.com/video",
+                "--audio-quality",
+                "256K",
+                "--subtitles",
+                "--embed-subs",
+                "--sub-langs",
+                "fr",
+                "--embed-metadata",
+                "--embed-thumbnail",
+                "--concurrent-fragments",
+                "3",
+                "--limit-rate",
+                "1M",
+                "--proxy",
+                "http://localhost:8080",
+                "--cookies-from-browser",
+                "firefox",
+            ],
+        ):
+            result = main()
+
+        assert result == 0
+        call_options = mock_download.call_args.kwargs
+        assert call_options["audio_quality"] == "256K"
+        assert call_options["write_subtitles"] is True
+        assert call_options["embed_subtitles"] is True
+        assert call_options["subtitle_languages"] == "fr"
+        assert call_options["embed_metadata"] is True
+        assert call_options["embed_thumbnail"] is True
+        assert call_options["concurrent_fragments"] == 3
+        assert call_options["rate_limit"] == "1M"
+        assert call_options["proxy"] == "http://localhost:8080"
+        assert call_options["cookies_from_browser"] == "firefox"
+
+    @patch("vmget.cli.get_media_info", return_value=None)
+    @patch("vmget.cli.download_content")
+    def test_dry_run_does_not_download_and_emits_json(
+        self, mock_download, mock_metadata, capsys
+    ):
+        result = main(
+            ["https://example.com/video", "--dry-run", "--json"]
+        )
+
+        assert result == 0
+        mock_metadata.assert_called_once()
+        mock_download.assert_not_called()
+        output = json.loads(capsys.readouterr().out)
+        assert output["dry_run"] is True
+        assert output["results"][0]["url"] == "https://example.com/video"
+
+    @patch("vmget.cli.download_content", return_value=True)
+    @patch("vmget.cli.check_ffmpeg", return_value=True)
+    def test_json_download_output_is_a_single_machine_readable_line(
+        self, mock_ffmpeg, mock_download, capsys
+    ):
+        assert main(["https://example.com/video", "--json"]) == 0
+
+        output = capsys.readouterr().out.splitlines()
+        assert len(output) == 1
+        assert json.loads(output[0]) == {
+            "ok": True,
+            "successful": 1,
+            "failed": 0,
+            "urls": ["https://example.com/video"],
+        }
+
+    def test_json_validation_errors_are_machine_readable(self, capsys):
+        assert main(["not-a-url", "--json"]) == 1
+        assert json.loads(capsys.readouterr().out)["ok"] is False
+
+    @patch(
+        "vmget.cli.list_downloads",
+        return_value=[
+            {
+                "downloaded_at": "today",
+                "title": "Saved",
+                "url": "https://example.com/video",
+                "output_path": "/downloads",
+            }
+        ],
+    )
+    def test_history_command_supports_json(self, mock_history, capsys):
+        assert main(["history", "--json"]) == 0
+
+        assert json.loads(capsys.readouterr().out) == {
+            "downloads": mock_history.return_value
+        }
+
+    def test_config_init_creates_file_without_overwriting(self, tmp_path, capsys):
+        config_path = tmp_path / "vmget.toml"
+
+        assert main(["config", "init", "--path", str(config_path)]) == 0
+        assert 'format = "mp4"' in config_path.read_text(encoding="utf-8")
+        assert main(["config", "init", "--path", str(config_path)]) == 1
+
+    @patch("vmget.cli.subprocess.run")
+    def test_update_command_runs_pip_upgrader(self, mock_run):
+        mock_run.return_value.returncode = 0
+
+        assert main(["update"]) == 0
+        assert mock_run.call_args.args[0][-2:] == ["--upgrade", "yt-dlp"]
 
     @patch("vmget.cli.download_multiple")
     @patch("vmget.cli.check_ffmpeg")
@@ -437,6 +597,24 @@ class TestMain:
 
         assert result == 1
         mock_interactive.assert_called_once()
+
+    @patch(
+        "vmget.interactive.run_interactive_mode",
+        return_value=InteractiveOptions(
+            url="https://example.com/video",
+            file_format="mp4",
+            quality="720p",
+            output_dir=".",
+            write_thumbnail=False,
+        ),
+    )
+    @patch("vmget.cli.download_content", return_value=True)
+    @patch("vmget.cli.check_ffmpeg", return_value=True)
+    def test_interactive_mode_completes_download(
+        self, mock_ffmpeg, mock_download, mock_interactive
+    ):
+        assert main(["--interactive"]) == 0
+        mock_download.assert_called_once()
 
     @patch("vmget.cli.download_content")
     @patch("vmget.cli.check_ffmpeg")

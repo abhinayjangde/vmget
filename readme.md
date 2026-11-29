@@ -15,6 +15,11 @@ A fast and simple command-line tool for downloading videos and audio from YouTub
 - Thumbnail saving option
 - Resumable downloads and a download archive to skip previously downloaded items
 - Structured JSON diagnostic logs with verbose and quiet modes
+- Audio bitrate selection, subtitle download/embedding, and embedded metadata/artwork
+- Concurrent URL and fragment downloads, bandwidth limits, proxy, and browser cookies
+- Download history with automatic duplicate detection
+- JSON output and dry-run inspection
+- Configuration initialization and yt-dlp updating commands
 
 ## Installation
 
@@ -66,6 +71,10 @@ gh attestation verify vmget-linux-amd64 --repo abhinayjangde/vmget
 
 ## Usage
 
+### Terminal demo
+
+![VMGET terminal demo](docs/assets/vmget-demo.svg)
+
 ### Basic Usage
 
 ```bash
@@ -112,6 +121,21 @@ vmget "URL" mp4 720p -o ./downloads
 # Save thumbnail
 vmget "URL" mp4 --thumbnail
 
+# Set audio bitrate, download/embed subtitles, and embed media metadata/artwork
+vmget "URL" mp3 --audio-quality 320K
+vmget "URL" mp4 --embed-subs --sub-langs "en.*,fr" --embed-metadata --embed-thumbnail
+
+# Download several URLs concurrently, or limit bandwidth
+vmget "URL1" "URL2" --concurrent-downloads 2 --concurrent-fragments 4
+vmget "URL" --limit-rate 2M --proxy http://127.0.0.1:8080
+
+# Use browser cookies for authenticated content
+vmget "URL" --cookies-from-browser firefox
+
+# Inspect without downloading, or emit a JSON result
+vmget "URL" --dry-run --json
+vmget "URL" --json
+
 # Resume is enabled by default; disable it if needed
 vmget "URL" mp4 --no-resume
 
@@ -126,7 +150,22 @@ vmget "URL" mp4 --verbose
 
 # Suppress normal output while preserving errors
 vmget "URL" mp4 --quiet
+
+# Initialize settings, inspect download history, or update yt-dlp
+vmget config init
+vmget history
+vmget history --json
+vmget update
 ```
+
+`--audio-quality` accepts a bitrate such as `128K`, `192K`, or `320K`, or a
+yt-dlp VBR quality level from `0` to `10`. Use `--subtitles` to save subtitle
+files; `--embed-subs` downloads and embeds them in the media. Thumbnail embedding
+and subtitle embedding require FFmpeg. `--concurrent-downloads` controls
+simultaneous URLs, while `--concurrent-fragments` controls parallel fragments
+within a URL. Both accept values from 1 to 32. Completed downloads are recorded
+in a local SQLite history and are skipped if requested again; partial playlist
+selections are not treated as a completed playlist.
 
 ### Multiple URLs
 
@@ -212,6 +251,47 @@ show_progress = true
 # Save video thumbnail as JPG file
 thumbnail = false
 ```
+
+### Configuration and precedence
+
+VMGET resolves options from the highest-priority source down to its built-in
+defaults. Positional format and quality values are accepted anywhere in the
+argument list, but named options take priority over positional values.
+
+| Setting | Precedence (highest to lowest) |
+|---|---|
+| Format | `-F` / `--format` → positional format (`mp4`, `mp3`, etc.) → config `format` → `mp4` |
+| Quality | `-q` / `--quality` → positional quality (`720p`, `best`, etc.) → config `quality` → `720p` |
+| Output directory | `-o` / `--output` → config `output_dir` or `output` → current directory |
+| Audio quality | `--audio-quality` → config `audio_quality` → `192` |
+| Concurrency | `--concurrent-downloads` / `--concurrent-fragments` → matching config keys → `1` |
+| Network | `--limit-rate`, `--proxy`, or `--cookies-from-browser` → matching config key → unset |
+| Subtitles | `--subtitles` or `--embed-subs` enables the corresponding behavior; config booleans provide defaults |
+| Thumbnail/metadata | Feature flags enable behavior; config booleans provide defaults |
+| Progress | Disabled by `--no-progress`, `--quiet`, or config `show_progress = false` |
+| Resume | Disabled only by `--no-resume`; otherwise resumable downloads are enabled |
+| Playlist selection | `--items` is used only when `--no-playlist` is not set |
+| URLs | Command-line URLs and `--file` URLs are combined; invalid URLs are skipped |
+
+Boolean config options are defaults, not a way to negate a positive CLI flag.
+For example, `--thumbnail` stays enabled even when `thumbnail = false` in the
+config. `--no-playlist`, `--no-progress`, and `--no-resume` are explicit
+disable/override flags.
+
+Only the first existing config file is loaded. Locations are checked in this
+order:
+
+1. `VMGET_CONFIG`
+2. `$XDG_CONFIG_HOME/vmget/config.toml` or `~/.config/vmget/config.toml`
+3. `~/.vmgetrc`
+4. `~/vmget.toml`
+
+On Windows, VMGET checks `VMGET_CONFIG`, then
+`%APPDATA%\vmget\config.toml`, `~/vmget.toml`, and `~/.vmgetrc`.
+
+Invalid config values are reported and reset individually to built-in
+defaults. A malformed or unreadable config falls through to the next existing
+candidate. Run `vmget --show-config` to print a complete sample.
 
 ## Command Reference
 
@@ -316,30 +396,89 @@ download starts. Invalid URLs are reported and skipped before downloading.
 
 ## Troubleshooting
 
-### FFmpeg not found
+### FFmpeg problems
 
-If you see "FFmpeg not found in PATH", install FFmpeg and ensure it's in your system PATH.
+FFmpeg is required for audio extraction and for subtitle, metadata, or thumbnail
+embedding. If VMGET reports "FFmpeg not found in PATH":
 
-### Download errors
+1. Install FFmpeg with your package manager or the official installer.
+2. Open a new terminal and run `ffmpeg -version`.
+3. Confirm `ffmpeg` and `ffprobe` are both on `PATH`.
+4. Use `vmget "URL" mp3 --dry-run` first if you only want to verify extraction
+   options.
 
-- Check if the URL is valid and accessible
-- Some sites may have geographic restrictions
-- Try updating yt-dlp: `pip install --upgrade yt-dlp`
+Windows users who extracted FFmpeg manually must add its `bin` directory to
+the user or system `PATH`. macOS/Homebrew and Linux package installations
+usually configure this automatically.
+
+### Cookie and login problems
+
+Use cookies only for media you are authorized to access:
+
+```bash
+vmget "URL" --cookies-from-browser firefox
+vmget "URL" --cookies-from-browser chrome
+```
+
+Supported browser names depend on the installed yt-dlp and platform. Close the
+browser before reading cookies if the browser reports a locked or inaccessible
+cookie database. Do not commit cookie exports or share a cookies file. VMGET
+does not store browser credentials itself.
+
+If an account or browser cookie is rejected:
+
+- Verify that the target site is available to the account in your browser.
+- Update yt-dlp with `vmget update` or `pip install --upgrade yt-dlp`.
+- Try a browser profile that is logged in, but remain within the site's terms.
+- Fall back to `--dry-run --verbose` to confirm that authentication reaches
+  metadata extraction without starting a download.
+
+### Blocked, restricted, or unavailable sites
+
+Use `--verbose` to retain structured yt-dlp diagnostics and `--json` for
+machine-readable output:
+
+```bash
+vmget "URL" --dry-run --verbose
+```
+
+Check that the URL is public or authorized, not expired, and is not restricted
+by geography or a network allowlist. VMGET is not a bypass mechanism. If a
+workplace or ISP blocks the service, use an approved network or proxy. If
+yt-dlp is outdated, update it; if the site changed its extractor, an upstream
+yt-dlp release or extractor fix may be required.
 
 ### Quality not available
 
-If the requested quality isn't available, VMGET will download the best available quality up to the specified limit.
+If the requested quality is unavailable, VMGET follows its format-specific
+fallback chain and downloads the best allowed or compatible stream. Use
+`--quality best` to request the highest available quality.
+
+### Invalid config or slow startup
+
+- Run `vmget --show-config` to inspect the sample.
+- Run `vmget config init` to create a config in the supported location.
+- Remove an invalid key or use `--show-config` for valid names and values.
+- For a custom config path, set `VMGET_CONFIG=/absolute/path/config.toml`
+  (PowerShell: `$env:VMGET_CONFIG="C:\path\config.toml"`).
 
 ## Contributing
 
-Pull requests are welcome! Please ensure:
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the
+development setup and [the architecture guide](docs/ARCHITECTURE.md) for the
+code layout and extension points.
 
-1. Code follows existing style
-2. Tests pass: `pytest tests/`
-3. New features include tests
-4. Type checks pass: `uv run --extra dev mypy`
+- Run tests with `uv run pytest tests/`
+- Run lint with `uv run ruff check .`
+- Run type checks with `uv run --extra dev mypy`
+- Keep focused changes covered by tests
+- The default pytest configuration enforces at least 80% total coverage
 
-The default pytest configuration enforces a minimum of 80% total coverage.
+## Versioning and Releases
+
+VMGET follows Semantic Versioning. Release and tag policies are documented in
+[RELEASING.md](RELEASING.md). A chronological summary of published changes is
+available in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

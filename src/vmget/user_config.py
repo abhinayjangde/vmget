@@ -2,18 +2,28 @@
 
 import os
 import logging
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from vmget.config import (
+    DEFAULT_AUDIO_QUALITY,
     DEFAULT_VIDEO_QUALITY,
     SUPPORTED_FORMATS,
     SUPPORTED_QUALITIES,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _valid_audio_quality(value: str) -> bool:
+    if value.isdigit():
+        number = int(value)
+        return number <= 10 or 32 <= number <= 320
+    bitrate = re.fullmatch(r"([1-9]\d*)K", value, re.IGNORECASE)
+    return bitrate is not None and 32 <= int(bitrate.group(1)) <= 320
 
 
 @dataclass
@@ -30,6 +40,17 @@ class UserConfig:
     show_progress: bool = True
     # Whether to save thumbnails by default
     thumbnail: bool = False
+    audio_quality: str = DEFAULT_AUDIO_QUALITY
+    write_subtitles: bool = False
+    embed_subtitles: bool = False
+    subtitle_languages: str = "en.*,en"
+    embed_metadata: bool = False
+    embed_thumbnail: bool = False
+    concurrent_fragments: int = 1
+    concurrent_downloads: int = 1
+    rate_limit: str | None = None
+    proxy: str | None = None
+    cookies_from_browser: str | None = None
 
     def validate(self) -> list[str]:
         """Validate configuration values.
@@ -58,6 +79,12 @@ class UserConfig:
                     f"Output path '{self.output_dir}' exists but is not a directory"
                 )
 
+        if not _valid_audio_quality(self.audio_quality):
+            errors.append("Invalid audio_quality. Use a quality number or bitrate such as 192K")
+        if not 1 <= self.concurrent_fragments <= 32:
+            errors.append("concurrent_fragments must be between 1 and 32")
+        if not 1 <= self.concurrent_downloads <= 32:
+            errors.append("concurrent_downloads must be between 1 and 32")
         return errors
 
 
@@ -199,6 +226,28 @@ def load_config() -> UserConfig:
                     config.show_progress = bool(data["progress"])
                 if "thumbnail" in data:
                     config.thumbnail = bool(data["thumbnail"])
+                if "audio_quality" in data:
+                    config.audio_quality = str(data["audio_quality"])
+                if "write_subtitles" in data:
+                    config.write_subtitles = bool(data["write_subtitles"])
+                if "embed_subtitles" in data:
+                    config.embed_subtitles = bool(data["embed_subtitles"])
+                if "subtitle_languages" in data:
+                    config.subtitle_languages = str(data["subtitle_languages"])
+                if "embed_metadata" in data:
+                    config.embed_metadata = bool(data["embed_metadata"])
+                if "embed_thumbnail" in data:
+                    config.embed_thumbnail = bool(data["embed_thumbnail"])
+                if "concurrent_fragments" in data:
+                    config.concurrent_fragments = int(data["concurrent_fragments"])
+                if "concurrent_downloads" in data:
+                    config.concurrent_downloads = int(data["concurrent_downloads"])
+                if "rate_limit" in data:
+                    config.rate_limit = str(data["rate_limit"])
+                if "proxy" in data:
+                    config.proxy = str(data["proxy"])
+                if "cookies_from_browser" in data:
+                    config.cookies_from_browser = str(data["cookies_from_browser"])
 
                 # Validate the config
                 errors = config.validate()
@@ -228,6 +277,12 @@ def load_config() -> UserConfig:
                             expanded_dir
                         ):
                             config.output_dir = None
+                    if not _valid_audio_quality(config.audio_quality):
+                        config.audio_quality = DEFAULT_AUDIO_QUALITY
+                    if not 1 <= config.concurrent_fragments <= 32:
+                        config.concurrent_fragments = 1
+                    if not 1 <= config.concurrent_downloads <= 32:
+                        config.concurrent_downloads = 1
 
                 return config
 
@@ -275,4 +330,23 @@ show_progress = true
 
 # Save video thumbnail as JPG file
 thumbnail = false
+
+# Convert audio to this bitrate (or yt-dlp quality number 0-10)
+audio_quality = "192"
+
+# Subtitle settings
+write_subtitles = false
+embed_subtitles = false
+subtitle_languages = "en.*,en"
+
+# Embed metadata and thumbnails in media files
+embed_metadata = false
+embed_thumbnail = false
+
+# Parallelism and network settings
+concurrent_downloads = 1
+concurrent_fragments = 1
+# rate_limit = "2M"
+# proxy = "http://127.0.0.1:8080"
+# cookies_from_browser = "firefox"
 """

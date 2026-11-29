@@ -42,6 +42,14 @@ class TestUserConfig:
         assert len(errors) == 1
         assert "Invalid quality" in errors[0]
 
+    def test_validate_invalid_audio_quality_and_concurrency(self):
+        config = UserConfig(audio_quality="oops", concurrent_downloads=0)
+
+        errors = config.validate()
+
+        assert any("audio_quality" in error for error in errors)
+        assert any("concurrent_downloads" in error for error in errors)
+
 
 class TestGetConfigPaths:
     """Tests for get_config_paths function."""
@@ -125,6 +133,25 @@ class TestLoadConfig:
 
         assert config.format == "webm"
         assert config.quality == "1080p"
+
+    def test_loads_extended_download_options(self, tmp_path):
+        config_file = tmp_path / "vmget.toml"
+        config_file.write_text(
+            'audio_quality = "320K"\n'
+            "embed_subtitles = true\n"
+            "concurrent_downloads = 4\n"
+            'rate_limit = "2M"\n'
+            'cookies_from_browser = "firefox"\n'
+        )
+
+        with patch("vmget.user_config.get_config_paths", return_value=[config_file]):
+            config = load_config()
+
+        assert config.audio_quality == "320K"
+        assert config.embed_subtitles is True
+        assert config.concurrent_downloads == 4
+        assert config.rate_limit == "2M"
+        assert config.cookies_from_browser == "firefox"
 
     def test_expands_output_dir(self, tmp_path):
         config_file = tmp_path / ".vmgetrc"

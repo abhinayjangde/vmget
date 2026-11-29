@@ -6,6 +6,8 @@ import subprocess
 import sys
 import json
 import logging
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 import yt_dlp
 
@@ -28,6 +30,7 @@ from vmget.utils import (
     redact_url,
 )
 from vmget.models import DownloadSummary, PlaylistInfo, VideoInfo
+from vmget.history import is_downloaded, record_download
 from vmget.colors import (
     success,
     error,
@@ -289,9 +292,26 @@ class ProgressHook:
             print(f"  {success('✓')} Downloaded: {highlight(filename)}")
 
 
-def get_media_info(url: str) -> VideoInfo | PlaylistInfo | None:
+def get_media_info(
+    url: str,
+    proxy: str | None = None,
+    cookies_from_browser: str | None = None,
+) -> VideoInfo | PlaylistInfo | None:
     """Extract typed video or playlist information without downloading."""
-    response = _run_ytdlp_worker({"mode": "metadata", "url": url})
+    response = _run_ytdlp_worker(
+        {
+            "mode": "metadata",
+            "url": url,
+            "options": {
+                "proxy": proxy,
+                "cookiesfrombrowser": (
+                    [cookies_from_browser, None, None, None]
+                    if cookies_from_browser
+                    else None
+                ),
+            },
+        }
+    )
     media = response.get("media")
     if not isinstance(media, dict):
         return None
@@ -374,6 +394,16 @@ def build_ydl_options(
     progress_hook: ProgressHook | None = None,
     resume_download: bool = True,
     download_archive: str | None = None,
+    audio_quality: str = DEFAULT_AUDIO_QUALITY,
+    write_subtitles: bool = False,
+    embed_subtitles: bool = False,
+    subtitle_languages: str = "en.*,en",
+    embed_metadata: bool = False,
+    embed_thumbnail: bool = False,
+    concurrent_fragments: int = 1,
+    rate_limit: str | None = None,
+    proxy: str | None = None,
+    cookies_from_browser: str | None = None,
 ) -> dict[str, Any]:
     """Build yt-dlp options dictionary.
 
@@ -410,9 +440,22 @@ def build_ydl_options(
         "ignoreconfig": True,
         "no_call_home": True,
         "cachedir": False,
+        "concurrent_fragment_downloads": concurrent_fragments,
     }
+    if rate_limit:
+        ydl_opts["ratelimit"] = rate_limit
+    if proxy:
+        ydl_opts["proxy"] = proxy
+    if cookies_from_browser:
+        ydl_opts["cookiesfrombrowser"] = (cookies_from_browser, None, None, None)
     if download_archive:
         ydl_opts["download_archive"] = download_archive
+    if audio_quality.lower().endswith("k"):
+        audio_quality = audio_quality.upper()
+    if any(
+        (write_thumbnail, embed_thumbnail, write_subtitles, embed_subtitles, embed_metadata)
+    ):
+        ydl_opts["postprocessors"] = []
 
     # Add progress hook if enabled
     if show_progress or progress_hook is not None:
@@ -420,7 +463,7 @@ def build_ydl_options(
         ydl_opts["progress_hooks"] = [hook]
 
     # Thumbnail options
-    if write_thumbnail:
+    if write_thumbnail or embed_thumbnail:
         ydl_opts["writethumbnail"] = True
         # Convert thumbnail to jpg for compatibility
         if "postprocessors" not in ydl_opts:
@@ -429,6 +472,16 @@ def build_ydl_options(
             {
                 "key": "FFmpegThumbnailsConvertor",
                 "format": "jpg",
+            }
+        )
+    if write_subtitles or embed_subtitles:
+        ydl_opts["writesubtitles"] = True
+        ydl_opts["subtitleslangs"] = [language.strip() for language in subtitle_languages.split(",")]
+    if embed_subtitles and not is_audio_format(file_format):
+        ydl_opts["postprocessors"].append(
+            {
+                "key": "FFmpegEmbedSubtitle",
+                "already_have_subtitle": True,
             }
         )
 
@@ -454,7 +507,7 @@ def build_ydl_options(
                 {
                     "key": "FFmpegExtractAudio",
                     "preferredcodec": codec,
-                    "preferredquality": DEFAULT_AUDIO_QUALITY,
+                    "preferredquality": audio_quality,
                 }
             )
     # Video formats
@@ -508,6 +561,21 @@ def build_ydl_options(
         ydl_opts["format"] = format_str
         ydl_opts["merge_output_format"] = file_format
 
+    if embed_metadata:
+        ydl_opts["postprocessors"].append(
+            {
+                "key": "FFmpegMetadata",
+                "add_metadata": True,
+            }
+        )
+    if embed_thumbnail:
+        ydl_opts["postprocessors"].append(
+            {
+                "key": "EmbedThumbnail",
+                "already_have_thumbnail": True,
+            }
+        )
+
     return ydl_opts
 
 
@@ -522,6 +590,16 @@ def download_content(
     write_thumbnail: bool = False,
     resume_download: bool = True,
     download_archive: str | None = None,
+    audio_quality: str = DEFAULT_AUDIO_QUALITY,
+    write_subtitles: bool = False,
+    embed_subtitles: bool = False,
+    subtitle_languages: str = "en.*,en",
+    embed_metadata: bool = False,
+    embed_thumbnail: bool = False,
+    concurrent_fragments: int = 1,
+    rate_limit: str | None = None,
+    proxy: str | None = None,
+    cookies_from_browser: str | None = None,
 ) -> bool:
     """Download video/audio or entire playlist.
 
@@ -551,6 +629,20 @@ def download_content(
     validation_error = validate_url(url)
     if validation_error:
         print_error(f"Error: {validation_error} ({redact_url(url)})")
+        return False
+
+    try:
+        if is_downloaded(url):
+            print_warning(
+                f"Already downloaded (history): {redact_url(url)}. Skipping."
+            )
+            return True
+    except sqlite3.Error as exc:
+        logger.error(
+            "download_history_read_failed",
+            extra={"event_data": {"error_type": type(exc).__name__}},
+        )
+        print_error(f"Error: Could not read download history: {exc}")
         return False
 
     if playlist_items:
@@ -594,7 +686,7 @@ def download_content(
 
     # Check if URL is a playlist
     try:
-        media_info = get_media_info(url)
+        media_info = get_media_info(url, proxy, cookies_from_browser)
     except (
         yt_dlp.utils.DownloadError,
         yt_dlp.utils.ExtractorError,
@@ -616,6 +708,31 @@ def download_content(
         if isinstance(media_info, PlaylistInfo) and not no_playlist
         else None
     )
+    media_id = (
+        media_info.video_id
+        if isinstance(media_info, VideoInfo)
+        else media_info.playlist_id
+        if isinstance(media_info, PlaylistInfo)
+        else None
+    )
+    extractor_key = (
+        media_info.extractor_key
+        if isinstance(media_info, (VideoInfo, PlaylistInfo))
+        else None
+    )
+    try:
+        if is_downloaded(url, media_id, extractor_key):
+            print_warning(
+                f"Already downloaded (history): {redact_url(url)}. Skipping."
+            )
+            return True
+    except sqlite3.Error as exc:
+        logger.error(
+            "download_history_read_failed",
+            extra={"event_data": {"error_type": type(exc).__name__}},
+        )
+        print_error(f"Error: Could not read download history: {exc}")
+        return False
 
     if playlist_items and not playlist_info:
         print_error("Error: --items can only be used with a playlist URL.")
@@ -664,6 +781,16 @@ def download_content(
         progress_hook=progress_hook,
         resume_download=resume_download,
         download_archive=download_archive,
+        audio_quality=audio_quality,
+        write_subtitles=write_subtitles,
+        embed_subtitles=embed_subtitles,
+        subtitle_languages=subtitle_languages,
+        embed_metadata=embed_metadata,
+        embed_thumbnail=embed_thumbnail,
+        concurrent_fragments=concurrent_fragments,
+        rate_limit=rate_limit,
+        proxy=proxy,
+        cookies_from_browser=cookies_from_browser,
     )
 
     # Playlist-specific options
@@ -758,6 +885,25 @@ def download_content(
             final_file = progress_hook.downloaded_files[0]
             print(f"{info('File:')} {highlight(os.path.basename(final_file))}")
 
+        is_partial_playlist = isinstance(media_info, PlaylistInfo) and (
+            playlist_items is not None or no_playlist
+        )
+        if not is_partial_playlist:
+            try:
+                title = (
+                    media_info.title
+                    if isinstance(media_info, (VideoInfo, PlaylistInfo))
+                    else None
+                )
+                record_download(url, media_id, title, output_dir, extractor_key)
+            except sqlite3.Error as exc:
+                logger.warning(
+                    "download_history_write_failed",
+                    extra={"event_data": {"error_type": type(exc).__name__}},
+                )
+                print_warning(
+                    f"Warning: Download succeeded but history could not be saved: {exc}"
+                )
         return True
     except yt_dlp.utils.DownloadError as e:
         report_failure(f"\nDownload error: {redact_sensitive_text(str(e))}")
@@ -791,6 +937,17 @@ def download_multiple(
     write_thumbnail: bool = False,
     resume_download: bool = True,
     download_archive: str | None = None,
+    audio_quality: str = DEFAULT_AUDIO_QUALITY,
+    write_subtitles: bool = False,
+    embed_subtitles: bool = False,
+    subtitle_languages: str = "en.*,en",
+    embed_metadata: bool = False,
+    embed_thumbnail: bool = False,
+    concurrent_fragments: int = 1,
+    concurrent_downloads: int = 1,
+    rate_limit: str | None = None,
+    proxy: str | None = None,
+    cookies_from_browser: str | None = None,
 ) -> tuple[int, int]:
     """Download multiple URLs.
 
@@ -809,18 +966,21 @@ def download_multiple(
     Returns:
         Tuple of (successful_count, failed_count)
     """
-    total = len(urls)
+    unique_urls = list(dict.fromkeys(urls))
+    total = len(unique_urls)
     successful = 0
     failed = 0
     failed_urls: list[str] = []
 
+    if not 1 <= concurrent_downloads <= 32:
+        print_error("Error: concurrent_downloads must be between 1 and 32.")
+        return 0, total
+
     print(f"{info('Downloading')} {highlight(str(total))} {info('URL(s)...')}")
     print(bold("─" * 50))
 
-    for i, url in enumerate(urls, 1):
-        print(f"\n{info(f'[{i}/{total}]')} Processing URL...")
-
-        result = download_content(
+    def download_one(url: str) -> bool:
+        return download_content(
             url=url,
             quality=quality,
             file_format=file_format,
@@ -831,13 +991,36 @@ def download_multiple(
             write_thumbnail=write_thumbnail,
             resume_download=resume_download,
             download_archive=download_archive,
+            audio_quality=audio_quality,
+            write_subtitles=write_subtitles,
+            embed_subtitles=embed_subtitles,
+            subtitle_languages=subtitle_languages,
+            embed_metadata=embed_metadata,
+            embed_thumbnail=embed_thumbnail,
+            concurrent_fragments=concurrent_fragments,
+            rate_limit=rate_limit,
+            proxy=proxy,
+            cookies_from_browser=cookies_from_browser,
         )
 
-        if result:
-            successful += 1
-        else:
-            failed += 1
-            failed_urls.append(url)
+    if concurrent_downloads > 1:
+        with ThreadPoolExecutor(max_workers=concurrent_downloads) as executor:
+            futures = {executor.submit(download_one, url): url for url in unique_urls}
+            for future in as_completed(futures):
+                url = futures[future]
+                if future.result():
+                    successful += 1
+                else:
+                    failed += 1
+                    failed_urls.append(url)
+    else:
+        for i, url in enumerate(unique_urls, 1):
+            print(f"\n{info(f'[{i}/{total}]')} Processing URL...")
+            if download_one(url):
+                successful += 1
+            else:
+                failed += 1
+                failed_urls.append(url)
 
     print("\n" + bold("═" * 50))
     summary_parts = [

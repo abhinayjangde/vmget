@@ -19,7 +19,7 @@ def _emit(message: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
-def _metadata(url: str) -> int:
+def _metadata(url: str, request_options: dict[str, Any] | None = None) -> int:
     options = {
         "quiet": True,
         "extract_flat": True,
@@ -29,6 +29,14 @@ def _metadata(url: str) -> int:
         "cachedir": False,
         "socket_timeout": 15,
     }
+    if request_options:
+        options.update(
+            {
+                key: value
+                for key, value in request_options.items()
+                if key in {"proxy", "cookiesfrombrowser"} and value
+            }
+        )
     with yt_dlp.YoutubeDL(options) as ydl:
         raw_info = ydl.extract_info(url, download=False)
 
@@ -170,7 +178,10 @@ def main() -> int:
 
         mode = request.get("mode")
         if mode == "metadata":
-            return _metadata(request["url"])
+            options = request.get("options")
+            return _metadata(
+                request["url"], options if isinstance(options, dict) else None
+            )
         if mode == "download":
             return _download(request)
         raise ValueError("Unsupported worker operation")

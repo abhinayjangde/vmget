@@ -1,6 +1,7 @@
 """Tests for vmget downloader module."""
 
 import os
+import threading
 from pathlib import PureWindowsPath
 import pytest
 from unittest.mock import patch
@@ -17,6 +18,13 @@ from vmget.downloader import (
 from vmget.config import DEFAULT_AUDIO_QUALITY
 from vmget.models import PlaylistInfo, VideoInfo
 from vmget.logging_utils import configure_logging
+
+
+@pytest.fixture(autouse=True)
+def isolate_download_history(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "vmget.history.get_history_path", lambda: tmp_path / "history.sqlite3"
+    )
 
 
 class TestBuildYdlOptions:
@@ -76,6 +84,43 @@ class TestBuildYdlOptions:
 
         assert opts["continuedl"] is False
         assert opts["download_archive"] == str(tmp_path / "archive.txt")
+
+    def test_media_and_network_options(self, tmp_path):
+        opts = build_ydl_options(
+            "mp4",
+            "720p",
+            str(tmp_path),
+            audio_quality="320K",
+            write_subtitles=True,
+            embed_subtitles=True,
+            subtitle_languages="fr,en",
+            embed_metadata=True,
+            embed_thumbnail=True,
+            concurrent_fragments=4,
+            rate_limit="2M",
+            proxy="http://localhost:8080",
+            cookies_from_browser="firefox",
+        )
+
+        audio_opts = build_ydl_options(
+            "mp3", "720p", str(tmp_path), audio_quality="320K"
+        )
+        audio_processor = next(
+            item
+            for item in audio_opts["postprocessors"]
+            if item["key"] == "FFmpegExtractAudio"
+        )
+        assert audio_processor["preferredquality"] == "320K"
+        assert opts["writesubtitles"] is True
+        assert opts["subtitleslangs"] == ["fr", "en"]
+        processor_keys = [item["key"] for item in opts["postprocessors"]]
+        assert "FFmpegEmbedSubtitle" in processor_keys
+        assert "FFmpegMetadata" in processor_keys
+        assert "EmbedThumbnail" in processor_keys
+        assert opts["concurrent_fragment_downloads"] == 4
+        assert opts["ratelimit"] == "2M"
+        assert opts["proxy"] == "http://localhost:8080"
+        assert opts["cookiesfrombrowser"] == ("firefox", None, None, None)
 
     def test_output_template_handles_native_paths_with_spaces_and_unicode(self, tmp_path):
         output_dir = tmp_path / "My Videos" / "旅行"
@@ -623,4 +668,33 @@ class TestDownloadMultiple:
             write_thumbnail=True,
             resume_download=False,
             download_archive="archive.txt",
+            audio_quality="192",
+            write_subtitles=False,
+            embed_subtitles=False,
+            subtitle_languages="en.*,en",
+            embed_metadata=False,
+            embed_thumbnail=False,
+            concurrent_fragments=1,
+            rate_limit=None,
+            proxy=None,
+            cookies_from_browser=None,
         )
+
+    @patch("vmget.downloader.download_content")
+    def test_concurrent_downloads_run_simultaneously(self, mock_download, tmp_path):
+        barrier = threading.Barrier(2)
+
+        def wait_for_peer(**_kwargs):
+            barrier.wait(timeout=3)
+            return True
+
+        mock_download.side_effect = wait_for_peer
+
+        successful, failed = download_multiple(
+            urls=["https://url1.com", "https://url2.com"],
+            output_dir=str(tmp_path),
+            concurrent_downloads=2,
+            show_progress=False,
+        )
+
+        assert (successful, failed) == (2, 0)
