@@ -13,6 +13,7 @@ A fast and simple command-line tool for downloading videos and audio from YouTub
 - Configuration file support for default settings
 - Progress bar with download speed and ETA
 - Thumbnail saving option
+- Resumable downloads and a download archive to skip previously downloaded items
 
 ## Installation
 
@@ -95,6 +96,12 @@ vmget "URL" mp4 720p -o ./downloads
 
 # Save thumbnail
 vmget "URL" mp4 --thumbnail
+
+# Resume is enabled by default; disable it if needed
+vmget "URL" mp4 --no-resume
+
+# Skip items recorded in a download archive
+vmget "URL" mp4 --download-archive ./downloaded.txt
 
 # Disable progress bar
 vmget "URL" mp4 --no-progress
@@ -189,12 +196,13 @@ thumbnail = false
 
 ```
 usage: vmget [-h] [-F FORMAT] [-q QUALITY] [-f FILE] [-o DIR] [--items RANGE]
-             [--no-playlist] [--no-progress] [--thumbnail] [-i]
+             [--no-resume] [--download-archive FILE] [--no-playlist]
+             [--no-progress] [--thumbnail] [-i]
              [--show-config] [-v]
              [url ...]
 
 positional arguments:
-  url                   URL(s) to download, optionally followed by format and quality
+  url                   URL(s) to download; positional format and quality may appear anywhere
 
 options:
   -h, --help            Show help message and exit
@@ -203,6 +211,9 @@ options:
   -f, --file FILE       Read URLs from a file (one URL per line)
   -o, --output DIR      Output directory for downloaded file(s)
   --items RANGE         Playlist items to download (e.g., '1-3,5,7-10')
+  --no-resume           Do not resume partially downloaded files
+  --download-archive FILE
+                        File recording downloaded items to skip on future runs
   --no-playlist         Download only the video, not the playlist
   --no-progress         Disable progress bar display
   --thumbnail           Save video thumbnail as JPG file
@@ -274,6 +285,11 @@ After completion, it shows:
 - Success confirmation
 - Output directory path
 - Downloaded filename
+
+Output filenames include the media ID to avoid collisions between different
+videos with the same title. Playlist item ranges are checked for valid syntax
+and, when the playlist size is available, against its item count before the
+download starts. Invalid URLs are reported and skipped before downloading.
 
 ## Troubleshooting
 

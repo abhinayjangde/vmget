@@ -60,6 +60,19 @@ class TestBuildYdlOptions:
 
         assert "%(playlist_index)s" not in opts["outtmpl"]
         assert "%(title)s" in opts["outtmpl"]
+        assert "%(id)s" in opts["outtmpl"]
+
+    def test_resume_and_archive_options(self, tmp_path):
+        opts = build_ydl_options(
+            "mp4",
+            "720p",
+            str(tmp_path),
+            resume_download=False,
+            download_archive=str(tmp_path / "archive.txt"),
+        )
+
+        assert opts["continuedl"] is False
+        assert opts["download_archive"] == str(tmp_path / "archive.txt")
 
 
 class TestGetPlaylistInfo:
@@ -123,6 +136,38 @@ class TestDownloadContent:
         assert result is False
 
     @patch("vmget.downloader.YoutubeDL")
+    def test_invalid_url_returns_false_without_extractor(self, mock_ydl_class, tmp_path):
+        result = download_content(
+            url="not-a-url",
+            file_format="mp4",
+            output_dir=str(tmp_path),
+        )
+
+        assert result is False
+        mock_ydl_class.assert_not_called()
+
+    @patch("vmget.downloader.YoutubeDL")
+    @patch("vmget.downloader.get_playlist_info")
+    def test_playlist_range_exceeding_playlist_size_is_rejected(
+        self, mock_playlist_info, mock_ydl_class, tmp_path
+    ):
+        mock_playlist_info.return_value = {
+            "_type": "playlist",
+            "title": "Playlist",
+            "entries": [{"id": "1"}, {"id": "2"}],
+        }
+
+        result = download_content(
+            url="https://youtube.com/playlist?list=test",
+            file_format="mp4",
+            output_dir=str(tmp_path),
+            playlist_items="1-3",
+        )
+
+        assert result is False
+        mock_ydl_class.assert_not_called()
+
+    @patch("vmget.downloader.YoutubeDL")
     @patch("vmget.downloader.get_video_info")
     @patch("vmget.downloader.get_playlist_info")
     def test_successful_download(
@@ -149,6 +194,7 @@ class TestDownloadContent:
         )
 
         assert result is True
+        assert mock_ydl_class.call_args.args[0]["continuedl"] is True
 
     @patch("vmget.downloader.YoutubeDL")
     @patch("vmget.downloader.get_video_info")
@@ -202,6 +248,35 @@ class TestDownloadContent:
         )
 
         assert result is False
+
+    @patch("vmget.downloader.YoutubeDL")
+    @patch("vmget.downloader.get_video_info", return_value={"title": "Test Video"})
+    @patch("vmget.downloader.get_playlist_info", return_value=None)
+    def test_partial_download_is_reported(
+        self, mock_playlist_info, mock_video_info, mock_ydl_class, tmp_path, capsys
+    ):
+        mock_ydl = MagicMock()
+        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
+        mock_ydl.__exit__ = MagicMock(return_value=False)
+
+        def partial_download(_urls):
+            hook = mock_ydl_class.call_args.args[0]["progress_hooks"][0]
+            hook({"status": "finished", "filename": "complete.mp4"})
+            hook({"status": "error", "filename": "failed.mp4"})
+            return 1
+
+        mock_ydl.download.side_effect = partial_download
+        mock_ydl_class.return_value = mock_ydl
+
+        result = download_content(
+            url="https://youtube.com/watch?v=test",
+            file_format="mp4",
+            output_dir=str(tmp_path),
+        )
+
+        assert result is False
+        captured = capsys.readouterr()
+        assert "Partial download: 1 file(s) completed" in captured.err
 
     def test_default_quality_for_mp4(self, tmp_path, capsys):
         with patch("vmget.downloader.YoutubeDL") as mock_ydl_class:
@@ -394,7 +469,7 @@ class TestDownloadMultiple:
         assert mock_download.call_count == 3
 
     @patch("vmget.downloader.download_content")
-    def test_some_failed(self, mock_download, tmp_path):
+    def test_some_failed(self, mock_download, tmp_path, capsys):
         mock_download.side_effect = [True, False, True]
 
         urls = ["https://url1.com", "https://url2.com", "https://url3.com"]
@@ -406,6 +481,8 @@ class TestDownloadMultiple:
 
         assert successful == 2
         assert failed == 1
+        captured = capsys.readouterr()
+        assert "https://url2.com" in captured.err
 
     @patch("vmget.downloader.download_content")
     def test_all_failed(self, mock_download, tmp_path):
@@ -434,6 +511,8 @@ class TestDownloadMultiple:
             no_playlist=True,
             show_progress=False,
             write_thumbnail=True,
+            resume_download=False,
+            download_archive="archive.txt",
         )
 
         mock_download.assert_called_once_with(
@@ -445,4 +524,6 @@ class TestDownloadMultiple:
             no_playlist=True,
             show_progress=False,
             write_thumbnail=True,
+            resume_download=False,
+            download_archive="archive.txt",
         )

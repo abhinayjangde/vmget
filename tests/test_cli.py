@@ -4,6 +4,7 @@ import pytest
 from unittest.mock import patch, MagicMock
 
 from vmget.cli import create_parser, main
+from vmget.user_config import UserConfig
 
 
 class TestCreateParser:
@@ -230,7 +231,6 @@ class TestMain:
                 "/downloads",
                 "--items",
                 "1-5",
-                "--no-playlist",
                 "--thumbnail",
             ],
         ):
@@ -242,10 +242,138 @@ class TestMain:
             file_format="mp4",
             output_dir="/downloads",
             playlist_items="1-5",
-            no_playlist=True,
+            no_playlist=False,
             show_progress=True,
             write_thumbnail=True,
+            resume_download=True,
+            download_archive=None,
         )
+
+    @patch("vmget.cli.download_multiple")
+    @patch("vmget.cli.check_ffmpeg")
+    def test_positional_options_can_follow_multiple_urls(
+        self, mock_ffmpeg, mock_download_multiple
+    ):
+        mock_ffmpeg.return_value = True
+        mock_download_multiple.return_value = (2, 0)
+
+        with patch(
+            "sys.argv",
+            ["vmget", "https://url1.com", "https://url2.com", "1080p", "webm"],
+        ):
+            result = main()
+
+        assert result == 0
+        call_args = mock_download_multiple.call_args.kwargs
+        assert call_args["urls"] == ["https://url1.com", "https://url2.com"]
+        assert call_args["file_format"] == "webm"
+        assert call_args["quality"] == "1080p"
+
+    @patch("vmget.cli.download_content")
+    @patch("vmget.cli.check_ffmpeg")
+    @patch("vmget.cli.load_config", return_value=UserConfig(quality="1080p"))
+    def test_quality_comes_from_config_when_not_overridden(
+        self, mock_config, mock_ffmpeg, mock_download
+    ):
+        mock_ffmpeg.return_value = True
+        mock_download.return_value = True
+
+        with patch("sys.argv", ["vmget", "https://url1.com"]):
+            result = main()
+
+        assert result == 0
+        assert mock_download.call_args.kwargs["quality"] == "1080p"
+
+    @patch("vmget.cli.download_content")
+    @patch("vmget.cli.check_ffmpeg")
+    def test_invalid_url_is_rejected_before_download(self, mock_ffmpeg, mock_download):
+        mock_ffmpeg.return_value = True
+
+        with patch("sys.argv", ["vmget", "not-a-url"]):
+            result = main()
+
+        assert result == 1
+        mock_download.assert_not_called()
+
+    @patch("vmget.cli.download_multiple")
+    @patch("vmget.cli.check_ffmpeg")
+    def test_invalid_url_is_counted_with_valid_batch_urls(
+        self, mock_ffmpeg, mock_download_multiple
+    ):
+        mock_ffmpeg.return_value = True
+        mock_download_multiple.return_value = (1, 1)
+
+        with patch(
+            "sys.argv",
+            ["vmget", "https://valid.example/video", "not-a-url"],
+        ):
+            result = main()
+
+        assert result == 1
+        assert mock_download_multiple.call_args.kwargs["urls"] == [
+            "https://valid.example/video",
+            "not-a-url",
+        ]
+
+    @patch("vmget.cli.download_content")
+    @patch("vmget.cli.check_ffmpeg")
+    def test_invalid_playlist_range_is_rejected_before_download(
+        self, mock_ffmpeg, mock_download
+    ):
+        mock_ffmpeg.return_value = True
+
+        with patch(
+            "sys.argv",
+            ["vmget", "https://url1.com", "--items", "3-1"],
+        ):
+            result = main()
+
+        assert result == 1
+        mock_download.assert_not_called()
+
+    @patch("vmget.cli.download_content")
+    @patch("vmget.cli.check_ffmpeg")
+    def test_playlist_items_conflict_with_no_playlist(
+        self, mock_ffmpeg, mock_download
+    ):
+        mock_ffmpeg.return_value = True
+
+        with patch(
+            "sys.argv",
+            [
+                "vmget",
+                "https://url1.com",
+                "--items",
+                "1-3",
+                "--no-playlist",
+            ],
+        ):
+            result = main()
+
+        assert result == 1
+        mock_download.assert_not_called()
+
+    @patch("vmget.cli.download_content")
+    @patch("vmget.cli.check_ffmpeg")
+    def test_archive_and_no_resume_flags_are_passed(self, mock_ffmpeg, mock_download):
+        mock_ffmpeg.return_value = True
+        mock_download.return_value = True
+
+        with patch(
+            "sys.argv",
+            [
+                "vmget",
+                "https://url1.com",
+                "--no-resume",
+                "--download-archive",
+                "archive.txt",
+            ],
+        ):
+            result = main()
+
+        assert result == 0
+        assert mock_download.call_args.kwargs["resume_download"] is False
+        assert mock_download.call_args.kwargs["download_archive"] == "archive.txt"
 
     @patch("vmget.cli.download_multiple")
     @patch("vmget.cli.check_ffmpeg")

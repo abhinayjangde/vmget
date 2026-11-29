@@ -14,7 +14,14 @@ from vmget.config import (
     AUDIO_CODEC_MAP,
     PROGRESS_BAR_WIDTH,
 )
-from vmget.utils import sanitize_filename, ensure_directory, format_size, format_time
+from vmget.utils import (
+    sanitize_filename,
+    ensure_directory,
+    format_size,
+    format_time,
+    parse_playlist_items,
+    validate_url,
+)
 from vmget.colors import (
     success,
     error,
@@ -34,11 +41,13 @@ from vmget.colors import (
 class ProgressHook:
     """Progress hook for displaying download progress."""
 
-    def __init__(self, output_dir: str | None = None):
+    def __init__(self, output_dir: str | None = None, show_progress: bool = True):
         self.current_file = None
         self.last_percent = -1
         self.output_dir = output_dir
+        self.show_progress = show_progress
         self.downloaded_files: list[str] = []
+        self.error_count = 0
 
     def __call__(self, d: dict) -> None:
         """Handle progress updates from yt-dlp.
@@ -47,10 +56,12 @@ class ProgressHook:
             d: Progress dictionary from yt-dlp
         """
         if d["status"] == "downloading":
-            self._show_progress(d)
+            if self.show_progress:
+                self._show_progress(d)
         elif d["status"] == "finished":
             self._show_finished(d)
         elif d["status"] == "error":
+            self.error_count += 1
             print(f"\n{error('Download error occurred.')}")
 
     def _show_progress(self, d: dict) -> None:
@@ -101,8 +112,6 @@ class ProgressHook:
 
     def _show_finished(self, d: dict) -> None:
         """Display download finished message."""
-        # Clear the progress line and show completion
-        sys.stdout.write("\r" + " " * 100 + "\r")  # Clear line
         filepath = d.get("filename", "Unknown")
         filename = os.path.basename(filepath)
         total = d.get("total_bytes", 0)
@@ -110,6 +119,11 @@ class ProgressHook:
         # Track downloaded files for final summary
         self.downloaded_files.append(filepath)
 
+        if not self.show_progress:
+            return
+
+        # Clear the progress line and show completion
+        sys.stdout.write("\r" + " " * 100 + "\r")
         if total:
             print(
                 f"  {success('✓')} Downloaded: {highlight(filename)} ({format_size(total)})"
@@ -215,6 +229,8 @@ def build_ydl_options(
     show_progress: bool = True,
     write_thumbnail: bool = False,
     progress_hook: ProgressHook | None = None,
+    resume_download: bool = True,
+    download_archive: str | None = None,
 ) -> dict:
     """Build yt-dlp options dictionary.
 
@@ -232,19 +248,24 @@ def build_ydl_options(
     """
     # Base output template
     if is_playlist:
-        outtmpl = os.path.join(output_dir, "%(playlist_index)s - %(title)s.%(ext)s")
+        outtmpl = os.path.join(
+            output_dir, "%(playlist_index)s - %(title)s [%(id)s].%(ext)s"
+        )
     else:
-        outtmpl = os.path.join(output_dir, "%(title)s.%(ext)s")
+        outtmpl = os.path.join(output_dir, "%(title)s [%(id)s].%(ext)s")
 
     # Base options
     ydl_opts = {
         "outtmpl": outtmpl,
         "quiet": True,
         "no_warnings": True,
+        "continuedl": resume_download,
     }
+    if download_archive:
+        ydl_opts["download_archive"] = download_archive
 
     # Add progress hook if enabled
-    if show_progress:
+    if show_progress or progress_hook is not None:
         hook = progress_hook or ProgressHook(output_dir=output_dir)
         ydl_opts["progress_hooks"] = [hook]
 
@@ -349,6 +370,8 @@ def download_content(
     no_playlist: bool = False,
     show_progress: bool = True,
     write_thumbnail: bool = False,
+    resume_download: bool = True,
+    download_archive: str | None = None,
 ) -> bool:
     """Download video/audio or entire playlist.
 
@@ -362,6 +385,8 @@ def download_content(
         no_playlist: If True, download only the video, not the playlist
         show_progress: Whether to show progress bar
         write_thumbnail: Whether to save video thumbnail as JPG
+        resume_download: Whether to resume partially downloaded files
+        download_archive: Optional yt-dlp archive file path
 
     Returns:
         True if download succeeded, False otherwise
@@ -372,6 +397,32 @@ def download_content(
             f"Error: Unsupported format '{file_format}'. Use: {', '.join(SUPPORTED_FORMATS)}"
         )
         return False
+
+    validation_error = validate_url(url)
+    if validation_error:
+        print_error(f"Error: {validation_error} ({url})")
+        return False
+
+    if playlist_items:
+        try:
+            parse_playlist_items(playlist_items)
+        except ValueError as exc:
+            print_error(f"Error: {exc}")
+            return False
+        if no_playlist:
+            print_error("Error: --items cannot be combined with --no-playlist.")
+            return False
+
+    if download_archive:
+        download_archive = os.path.abspath(os.path.expanduser(download_archive))
+        archive_directory = os.path.dirname(download_archive)
+        if not ensure_directory(archive_directory):
+            return False
+        if os.path.isdir(download_archive):
+            print_error(
+                f"Error: Download archive path is a directory: {download_archive}"
+            )
+            return False
 
     # Set default output directory
     if not output_dir:
@@ -389,14 +440,30 @@ def download_content(
     # Check if URL is a playlist
     playlist_info = None if no_playlist else get_playlist_info(url)
 
+    if playlist_items and not playlist_info:
+        print_error("Error: --items can only be used with a playlist URL.")
+        return False
+
     if playlist_info:
         playlist_title = playlist_info.get("title", "Unknown Playlist")
-        video_count = len(playlist_info.get("entries", []))
+        video_count = len(playlist_info.get("entries") or [])
+        total_entries = playlist_info.get("playlist_count") or video_count
+        if playlist_items and total_entries:
+            requested_ranges = parse_playlist_items(playlist_items)
+            if any(end > total_entries for _, end in requested_ranges):
+                print_error(
+                    f"Error: Playlist item range exceeds the playlist size "
+                    f"({total_entries} item(s))."
+                )
+                return False
         print(f"{info('Detected playlist:')} {highlight(playlist_title)}")
         print(f"{info('Total videos in playlist:')} {highlight(str(video_count))}")
 
         # Create subfolder for playlist
         safe_title = sanitize_filename(playlist_title)
+        playlist_id = playlist_info.get("id")
+        if playlist_id:
+            safe_title = f"{safe_title} [{sanitize_filename(str(playlist_id))}]"
         output_dir = os.path.join(output_dir, safe_title)
         if not ensure_directory(output_dir):
             return False
@@ -407,7 +474,9 @@ def download_content(
             display_video_info(video_info)
 
     # Create progress hook to track downloaded files
-    progress_hook = ProgressHook(output_dir=output_dir) if show_progress else None
+    progress_hook = ProgressHook(
+        output_dir=output_dir, show_progress=show_progress
+    )
 
     # Build yt-dlp options
     ydl_opts = build_ydl_options(
@@ -418,6 +487,8 @@ def download_content(
         show_progress=show_progress,
         write_thumbnail=write_thumbnail,
         progress_hook=progress_hook,
+        resume_download=resume_download,
+        download_archive=download_archive,
     )
 
     # Playlist-specific options
@@ -427,6 +498,24 @@ def download_content(
     if playlist_items:
         ydl_opts["playlist_items"] = playlist_items
         print(f"{info('Downloading playlist items:')} {highlight(playlist_items)}")
+
+    def report_failure(message: str) -> None:
+        if progress_hook.downloaded_files:
+            error_summary = (
+                f"{progress_hook.error_count} progress-hook error(s) reported."
+                if progress_hook.error_count
+                else "yt-dlp reported a failure."
+            )
+            print_error(
+                f"\nPartial download: {len(progress_hook.downloaded_files)} "
+                f"file(s) completed before failure; {error_summary}"
+            )
+        elif progress_hook.error_count:
+            print_error(
+                f"\nDownload failed with {progress_hook.error_count} "
+                "progress-hook error(s); no files completed."
+            )
+        print_error(message)
 
     # Execute download
     try:
@@ -440,10 +529,8 @@ def download_content(
             print(f"{info('Format:')} {format_display}")
             print()
             result = ydl.download([url])
-            if result != 0:
-                print_error(
-                    f"\nDownload failed with exit code {result}."
-                )
+            if result != 0 or progress_hook.error_count:
+                report_failure(f"\nDownload ended with exit code {result}.")
                 return False
 
             # Show completion message with file path
@@ -459,16 +546,19 @@ def download_content(
 
             return True
     except yt_dlp.utils.DownloadError as e:
-        print_error(f"\nDownload error: {e}")
+        report_failure(f"\nDownload error: {e}")
         return False
     except yt_dlp.utils.ExtractorError as e:
-        print_error(f"\nExtractor error (invalid URL or unsupported site): {e}")
+        report_failure(f"\nExtractor error (invalid URL or unsupported site): {e}")
         return False
     except KeyboardInterrupt:
-        print_warning("\n\nDownload cancelled by user.")
+        if progress_hook.downloaded_files:
+            report_failure("\nDownload cancelled by user.")
+        else:
+            print_warning("\n\nDownload cancelled by user.")
         return False
     except Exception as e:
-        print_error(f"\nUnexpected error: {e}")
+        report_failure(f"\nUnexpected error: {e}")
         return False
 
 
@@ -481,6 +571,8 @@ def download_multiple(
     no_playlist: bool = False,
     show_progress: bool = True,
     write_thumbnail: bool = False,
+    resume_download: bool = True,
+    download_archive: str | None = None,
 ) -> tuple[int, int]:
     """Download multiple URLs.
 
@@ -493,6 +585,8 @@ def download_multiple(
         no_playlist: If True, skip playlists
         show_progress: Whether to show progress bar
         write_thumbnail: Whether to save video thumbnail as JPG
+        resume_download: Whether to resume partially downloaded files
+        download_archive: Optional yt-dlp archive file path
 
     Returns:
         Tuple of (successful_count, failed_count)
@@ -500,6 +594,7 @@ def download_multiple(
     total = len(urls)
     successful = 0
     failed = 0
+    failed_urls = []
 
     print(f"{info('Downloading')} {highlight(str(total))} {info('URL(s)...')}")
     print(bold("─" * 50))
@@ -516,12 +611,15 @@ def download_multiple(
             no_playlist=no_playlist,
             show_progress=show_progress,
             write_thumbnail=write_thumbnail,
+            resume_download=resume_download,
+            download_archive=download_archive,
         )
 
         if result:
             successful += 1
         else:
             failed += 1
+            failed_urls.append(url)
 
     print("\n" + bold("═" * 50))
     summary_parts = [
@@ -529,5 +627,9 @@ def download_multiple(
         error(f"{failed} failed") if failed > 0 else f"{failed} failed",
     ]
     print(f"{info('Completed:')} {', '.join(summary_parts)} out of {total} total")
+    if failed_urls:
+        print_error("Failed URL(s):")
+        for failed_url in failed_urls:
+            print_error(f"  - {failed_url}")
 
     return successful, failed

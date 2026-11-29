@@ -6,6 +6,8 @@ from unittest.mock import patch, MagicMock
 
 from vmget.utils import (
     sanitize_filename,
+    validate_url,
+    parse_playlist_items,
     ensure_directory,
     check_ffmpeg,
     format_size,
@@ -35,15 +37,50 @@ class TestSanitizeFilename:
         assert sanitize_filename("  Hello World  ") == "Hello World"
 
     def test_empty_string(self):
-        assert sanitize_filename("") == ""
+        assert sanitize_filename("") == "download"
 
     def test_only_special_characters(self):
-        assert sanitize_filename("@#$%^&*()") == ""
+        assert sanitize_filename("@#$%^&*()") == "_"
 
     def test_unicode_characters(self):
         # Unicode alphanumeric characters are allowed by isalnum()
         result = sanitize_filename("Видео-Test")
         assert result == "Видео-Test"
+
+    def test_replaces_path_separators(self):
+        assert sanitize_filename("../a/b") == "_a_b"
+
+    def test_removes_trailing_dots_and_spaces(self):
+        assert sanitize_filename("name. ") == "name"
+
+    def test_avoids_windows_reserved_names(self):
+        assert sanitize_filename("CON.txt") == "_CON.txt"
+
+
+class TestValidateUrl:
+    def test_accepts_http_and_https_urls(self):
+        assert validate_url("https://example.com/video") is None
+        assert validate_url("http://example.com/video") is None
+
+    @pytest.mark.parametrize(
+        "url",
+        ["", "example.com/video", "file:///video.mp4", "https:///missing-host"],
+    )
+    def test_rejects_malformed_or_non_web_urls(self, url):
+        assert validate_url(url) is not None
+
+    def test_rejects_invalid_port(self):
+        assert validate_url("https://example.com:invalid/video") is not None
+
+
+class TestParsePlaylistItems:
+    def test_parses_indices_and_ranges(self):
+        assert parse_playlist_items("1-3,5,7-10") == [(1, 3), (5, 5), (7, 10)]
+
+    @pytest.mark.parametrize("items", ["0", "3-1", "1,,2", "1-", "-2", "1-2,"])
+    def test_rejects_invalid_ranges(self, items):
+        with pytest.raises(ValueError):
+            parse_playlist_items(items)
 
 
 class TestEnsureDirectory:

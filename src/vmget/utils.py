@@ -1,14 +1,16 @@
 """Utility functions for vmget."""
 
 import os
+import re
 import shutil
+import urllib.parse
 import urllib.request
 from urllib.error import URLError
 from vmget.config import SAFE_FILENAME_CHARS
 
 
 def sanitize_filename(filename: str) -> str:
-    """Remove invalid characters from filename.
+    """Return a portable, non-empty filename component.
 
     Args:
         filename: Original filename
@@ -16,9 +18,66 @@ def sanitize_filename(filename: str) -> str:
     Returns:
         Sanitized filename safe for filesystem
     """
-    return "".join(
-        c for c in filename if c.isalnum() or c in SAFE_FILENAME_CHARS
-    ).strip()
+    sanitized_chars = []
+    for character in filename:
+        if character.isalnum() or character in SAFE_FILENAME_CHARS or character == ".":
+            sanitized_chars.append(character)
+        elif ord(character) < 32 or character in '<>:"/\\|?*':
+            sanitized_chars.append("_")
+    sanitized = "".join(sanitized_chars)
+    sanitized = re.sub(r"_+", "_", sanitized).strip(" .")
+    sanitized = sanitized[:180].rstrip(" .")
+
+    if not sanitized:
+        return "download"
+
+    reserved_names = {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+    if sanitized.split(".", 1)[0].upper() in reserved_names:
+        sanitized = f"_{sanitized}"
+
+    return sanitized
+
+
+def validate_url(url: str) -> str | None:
+    """Return a validation error for malformed or non-web URLs."""
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            return "URL must include a valid http:// or https:// address."
+        parsed.port
+    except ValueError:
+        return "URL is malformed."
+    return None
+
+
+def parse_playlist_items(items: str) -> list[tuple[int, int]]:
+    """Parse comma-separated positive playlist indices and inclusive ranges."""
+    if not re.fullmatch(r"\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*", items):
+        raise ValueError(
+            "Playlist items must be positive indices or ascending ranges "
+            "(for example: 1-3,5,7-10)."
+        )
+
+    ranges = []
+    for part in items.split(","):
+        if "-" in part:
+            start_text, end_text = part.split("-", 1)
+            start, end = int(start_text), int(end_text)
+        else:
+            start = end = int(part)
+        if start < 1 or end < 1 or start > end:
+            raise ValueError(
+                "Playlist item indices must be positive and ranges must ascend."
+            )
+        ranges.append((start, end))
+    return ranges
 
 
 def ensure_directory(path: str) -> bool:

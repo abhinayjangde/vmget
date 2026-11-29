@@ -12,7 +12,13 @@ from vmget.config import (
     AUDIO_FORMATS,
 )
 from vmget.downloader import download_content, download_multiple
-from vmget.utils import check_ffmpeg, read_urls_from_file, expand_url
+from vmget.utils import (
+    check_ffmpeg,
+    read_urls_from_file,
+    expand_url,
+    parse_playlist_items,
+    validate_url,
+)
 from vmget.user_config import load_config, get_sample_config
 from vmget.colors import (
     print_warning,
@@ -84,7 +90,7 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "url",
         nargs="*",
-        help="URL(s) of the video or playlist to download, optionally followed by format and quality",
+        help="URL(s) to download; positional format and quality may appear anywhere",
     )
     parser.add_argument(
         "-F",
@@ -121,6 +127,16 @@ def create_parser() -> argparse.ArgumentParser:
         help="Playlist items to download (e.g., '1-3,5,7-10')",
         default=None,
         metavar="RANGE",
+    )
+    parser.add_argument(
+        "--no-resume",
+        action="store_true",
+        help="Do not resume partially downloaded files",
+    )
+    parser.add_argument(
+        "--download-archive",
+        help="File recording downloaded items to skip on future runs",
+        metavar="FILE",
     )
     parser.add_argument(
         "--no-playlist",
@@ -174,6 +190,8 @@ def main() -> int:
 
     # Load user configuration
     user_config = load_config()
+    invalid_urls = []
+    invalid_url_errors = []
 
     # Check if we should enter interactive mode
     # (no URLs provided and no file specified, or -i flag)
@@ -185,7 +203,16 @@ def main() -> int:
             return 1
 
         # Use interactive mode results
-        urls = [expand_url(result["url"])]
+        validation_error = validate_url(result["url"])
+        if validation_error:
+            print_error(f"Error: {validation_error} ({result['url']})")
+            return 1
+        expanded_url = expand_url(result["url"])
+        validation_error = validate_url(expanded_url)
+        if validation_error:
+            print_error(f"Error: Expanded URL is invalid ({expanded_url})")
+            return 1
+        urls = [expanded_url]
         final_format = result["format"]
         final_quality = result["quality"]
         output_dir = result["output_dir"]
@@ -194,35 +221,19 @@ def main() -> int:
         playlist_items = None
         no_playlist = False
     else:
-        # Parse positional arguments intelligently
+        # Collect URLs and optional positional format/quality independent of order.
         urls = []
         positional_format = None
         positional_quality = None
 
-        if args.url:
-            # First positional argument is always treated as URL
-            urls.append(args.url[0])
-
-            # Check if we have more positional arguments
-            if len(args.url) > 1:
-                # Second argument: could be format or another URL
-                second_arg = args.url[1].lower()
-                if second_arg in SUPPORTED_FORMATS:
-                    positional_format = second_arg
-
-                    # Third argument: could be quality
-                    if len(args.url) > 2:
-                        third_arg = args.url[2].lower()
-                        if third_arg in SUPPORTED_QUALITIES:
-                            positional_quality = third_arg
-                            urls.extend(args.url[3:])
-                        else:
-                            # It's another URL
-                            urls.extend(args.url[2:])
-
-                else:
-                    # Second and subsequent arguments are URLs
-                    urls.extend(args.url[1:])
+        for argument in args.url:
+            value = argument.lower()
+            if value in SUPPORTED_FORMATS and positional_format is None:
+                positional_format = value
+            elif value in SUPPORTED_QUALITIES and positional_quality is None:
+                positional_quality = value
+            else:
+                urls.append(argument)
 
         # Read URLs from file if specified
         if args.file:
@@ -238,9 +249,41 @@ def main() -> int:
             print_info("Tip: Run 'vmget' without arguments for interactive mode.")
             return 1
 
-        # Expand shortened URLs
-        expanded_urls = [expand_url(url) for url in urls]
-        urls = expanded_urls
+        # Validate all inputs before starting any downloads.
+        if args.items:
+            try:
+                parse_playlist_items(args.items)
+            except ValueError as exc:
+                print_error(f"Error: {exc}")
+                return 1
+            if args.no_playlist:
+                print_error("Error: --items cannot be combined with --no-playlist.")
+                return 1
+
+        download_urls = []
+        valid_url_count = 0
+        for url in urls:
+            validation_error = validate_url(url)
+            if validation_error:
+                invalid_urls.append(url)
+                invalid_url_errors.append((url, validation_error))
+                download_urls.append(url)
+                continue
+            expanded_url = expand_url(url)
+            validation_error = validate_url(expanded_url)
+            if validation_error:
+                invalid_urls.append(url)
+                invalid_url_errors.append((url, "Expanded URL is invalid"))
+                download_urls.append(expanded_url)
+                continue
+            valid_url_count += 1
+            download_urls.append(expanded_url)
+        urls = download_urls
+
+        if not valid_url_count:
+            for url, validation_error in invalid_url_errors:
+                print_error(f"Error: {validation_error} ({url})")
+            return 1
 
         # Determine final format and quality (CLI args > positional args > config file)
         final_format = (
@@ -251,7 +294,9 @@ def main() -> int:
         final_quality = (
             args.quality
             if args.quality
-            else (positional_quality if positional_quality else None)
+            else (
+                positional_quality if positional_quality else user_config.quality
+            )
         )
 
         # Determine output directory (CLI args > config file > current directory)
@@ -267,6 +312,9 @@ def main() -> int:
 
         playlist_items = args.items
         no_playlist = args.no_playlist
+
+    download_archive = args.download_archive
+    resume_download = not args.no_resume
 
     # Check if format requires FFmpeg
     if final_format in AUDIO_FORMATS and not check_ffmpeg():
@@ -284,8 +332,10 @@ def main() -> int:
             no_playlist=no_playlist,
             show_progress=show_progress,
             write_thumbnail=write_thumbnail,
+            resume_download=resume_download,
+            download_archive=download_archive,
         )
-        return 0 if success else 1
+        return 0 if success and not invalid_urls else 1
     else:
         successful, failed = download_multiple(
             urls=urls,
@@ -296,8 +346,10 @@ def main() -> int:
             no_playlist=no_playlist,
             show_progress=show_progress,
             write_thumbnail=write_thumbnail,
+            resume_download=resume_download,
+            download_archive=download_archive,
         )
-        return 0 if failed == 0 else 1
+        return 0 if failed == 0 and not invalid_urls else 1
 
 
 if __name__ == "__main__":
