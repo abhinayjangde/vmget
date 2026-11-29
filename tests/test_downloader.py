@@ -3,7 +3,7 @@
 import os
 from pathlib import PureWindowsPath
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 from vmget.downloader import (
     get_playlist_info,
@@ -94,17 +94,20 @@ class TestBuildYdlOptions:
 class TestGetPlaylistInfo:
     """Tests for get_playlist_info function."""
 
-    @patch("vmget.downloader.YoutubeDL")
-    def test_returns_playlist_info(self, mock_ydl_class):
-        mock_ydl = MagicMock()
-        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
-        mock_ydl.__exit__ = MagicMock(return_value=False)
-        mock_ydl.extract_info.return_value = {
-            "_type": "playlist",
-            "title": "Test Playlist",
-            "entries": [{"id": "1"}, {"id": "2"}],
+    @patch("vmget.downloader._run_ytdlp_worker")
+    def test_returns_playlist_info(self, mock_worker):
+        mock_worker.return_value = {
+            "type": "result",
+            "media": {
+                "type": "playlist",
+                "data": {
+                    "title": "Test Playlist",
+                    "playlist_id": None,
+                    "entry_count": 2,
+                    "total_items": 2,
+                },
+            },
         }
-        mock_ydl_class.return_value = mock_ydl
 
         result = get_playlist_info("https://youtube.com/playlist?list=test")
 
@@ -112,44 +115,57 @@ class TestGetPlaylistInfo:
         assert result.title == "Test Playlist"
         assert result.entry_count == 2
 
-    @patch("vmget.downloader.YoutubeDL")
-    def test_returns_none_for_single_video(self, mock_ydl_class):
-        mock_ydl = MagicMock()
-        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
-        mock_ydl.__exit__ = MagicMock(return_value=False)
-        mock_ydl.extract_info.return_value = {
-            "_type": "video",
-            "title": "Single Video",
+    @patch("vmget.downloader._run_ytdlp_worker")
+    def test_returns_none_for_single_video(self, mock_worker):
+        mock_worker.return_value = {
+            "type": "result",
+            "media": {
+                "type": "video",
+                "data": {
+                    "title": "Single Video",
+                    "video_id": None,
+                    "duration": None,
+                    "uploader": None,
+                    "channel": None,
+                    "view_count": None,
+                    "filesize": None,
+                },
+            },
         }
-        mock_ydl_class.return_value = mock_ydl
 
         result = get_playlist_info("https://youtube.com/watch?v=test")
 
         assert result is None
 
-    @patch("vmget.downloader.YoutubeDL")
-    def test_returns_typed_video_info(self, mock_ydl_class):
-        mock_ydl = MagicMock()
-        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
-        mock_ydl.__exit__ = MagicMock(return_value=False)
-        mock_ydl.extract_info.return_value = {"_type": "video", "title": "Sample"}
-        mock_ydl_class.return_value = mock_ydl
+    @patch("vmget.downloader._run_ytdlp_worker")
+    def test_returns_typed_video_info(self, mock_worker):
+        mock_worker.return_value = {
+            "type": "result",
+            "media": {
+                "type": "video",
+                "data": {
+                    "title": "Sample",
+                    "video_id": None,
+                    "duration": None,
+                    "uploader": None,
+                    "channel": None,
+                    "view_count": None,
+                    "filesize": None,
+                },
+            },
+        }
 
         result = get_video_info("https://youtube.com/watch?v=test")
 
         assert result == VideoInfo("Sample")
 
-    @patch("vmget.downloader.YoutubeDL")
-    def test_propagates_extraction_errors(self, mock_ydl_class):
+    @patch("vmget.downloader._run_ytdlp_worker")
+    def test_propagates_extraction_errors(self, mock_worker):
         import yt_dlp
 
-        mock_ydl = MagicMock()
-        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
-        mock_ydl.__exit__ = MagicMock(return_value=False)
-        mock_ydl.extract_info.side_effect = yt_dlp.utils.DownloadError(
+        mock_worker.side_effect = yt_dlp.utils.DownloadError(
             "Network error"
         )
-        mock_ydl_class.return_value = mock_ydl
 
         with pytest.raises(yt_dlp.utils.DownloadError):
             get_playlist_info("https://invalid-url.com")
@@ -166,8 +182,8 @@ class TestDownloadContent:
         )
         assert result is False
 
-    @patch("vmget.downloader.YoutubeDL")
-    def test_invalid_url_returns_false_without_extractor(self, mock_ydl_class, tmp_path):
+    @patch("vmget.downloader._run_ytdlp_worker")
+    def test_invalid_url_returns_false_without_extractor(self, mock_worker, tmp_path):
         result = download_content(
             url="not-a-url",
             file_format="mp4",
@@ -175,12 +191,12 @@ class TestDownloadContent:
         )
 
         assert result is False
-        mock_ydl_class.assert_not_called()
+        mock_worker.assert_not_called()
 
-    @patch("vmget.downloader.YoutubeDL")
+    @patch("vmget.downloader._run_ytdlp_worker")
     @patch("vmget.downloader.get_media_info")
     def test_playlist_range_exceeding_playlist_size_is_rejected(
-        self, mock_media_info, mock_ydl_class, tmp_path
+        self, mock_media_info, mock_worker, tmp_path
     ):
         mock_media_info.return_value = PlaylistInfo(
             title="Playlist",
@@ -197,7 +213,7 @@ class TestDownloadContent:
         )
 
         assert result is False
-        mock_ydl_class.assert_not_called()
+        mock_worker.assert_not_called()
 
     @patch("vmget.downloader.get_media_info")
     def test_metadata_download_error_is_reported(
@@ -217,19 +233,15 @@ class TestDownloadContent:
         assert result is False
         assert "metadata_extraction_failed" in capsys.readouterr().err
 
-    @patch("vmget.downloader.YoutubeDL")
+    @patch("vmget.downloader._run_ytdlp_worker")
     @patch(
         "vmget.downloader.get_media_info",
         return_value=VideoInfo("Test Video"),
     )
     def test_keyboard_interrupt_is_reported(
-        self, mock_media_info, mock_ydl_class, tmp_path, capsys
+        self, mock_media_info, mock_worker, tmp_path, capsys
     ):
-        mock_ydl = MagicMock()
-        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
-        mock_ydl.__exit__ = MagicMock(return_value=False)
-        mock_ydl.download.side_effect = KeyboardInterrupt
-        mock_ydl_class.return_value = mock_ydl
+        mock_worker.side_effect = KeyboardInterrupt
 
         result = download_content(
             url="https://youtube.com/watch?v=test",
@@ -251,20 +263,13 @@ class TestDownloadContent:
                 output_dir=str(tmp_path),
             )
 
-    @patch("vmget.downloader.YoutubeDL")
+    @patch("vmget.downloader._run_ytdlp_worker")
     @patch("vmget.downloader.get_media_info")
-    def test_successful_download(
-        self, mock_media_info, mock_ydl_class, tmp_path
-    ):
+    def test_successful_download(self, mock_media_info, mock_worker, tmp_path):
         mock_media_info.return_value = VideoInfo(
             title="Test Video", duration=120, uploader="Test Channel"
         )
-
-        mock_ydl = MagicMock()
-        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
-        mock_ydl.__exit__ = MagicMock(return_value=False)
-        mock_ydl.download.return_value = 0
-        mock_ydl_class.return_value = mock_ydl
+        mock_worker.return_value = {"type": "result", "exit_code": 0}
 
         result = download_content(
             url="https://youtube.com/watch?v=test",
@@ -274,22 +279,18 @@ class TestDownloadContent:
         )
 
         assert result is True
-        assert mock_ydl_class.call_args.args[0]["continuedl"] is True
+        worker_request = mock_worker.call_args.args[0]
+        assert worker_request["options"]["continuedl"] is True
+        assert worker_request["options"]["overwrites"] is False
+        assert worker_request["options"]["socket_timeout"] == 15
 
-    @patch("vmget.downloader.YoutubeDL")
+    @patch("vmget.downloader._run_ytdlp_worker")
     @patch("vmget.downloader.get_media_info")
-    def test_download_error_returns_false(
-        self, mock_media_info, mock_ydl_class, tmp_path
-    ):
+    def test_download_error_returns_false(self, mock_media_info, mock_worker, tmp_path):
         import yt_dlp
 
         mock_media_info.return_value = VideoInfo(title="Test Video")
-
-        mock_ydl = MagicMock()
-        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
-        mock_ydl.__exit__ = MagicMock(return_value=False)
-        mock_ydl.download.side_effect = yt_dlp.utils.DownloadError("Download failed")
-        mock_ydl_class.return_value = mock_ydl
+        mock_worker.side_effect = yt_dlp.utils.DownloadError("Download failed")
 
         result = download_content(
             url="https://youtube.com/watch?v=invalid",
@@ -299,18 +300,13 @@ class TestDownloadContent:
 
         assert result is False
 
-    @patch("vmget.downloader.YoutubeDL")
+    @patch("vmget.downloader._run_ytdlp_worker")
     @patch("vmget.downloader.get_media_info")
     def test_nonzero_download_result_returns_false(
-        self, mock_media_info, mock_ydl_class, tmp_path
+        self, mock_media_info, mock_worker, tmp_path
     ):
         mock_media_info.return_value = VideoInfo(title="Test Video")
-
-        mock_ydl = MagicMock()
-        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
-        mock_ydl.__exit__ = MagicMock(return_value=False)
-        mock_ydl.download.return_value = 1
-        mock_ydl_class.return_value = mock_ydl
+        mock_worker.return_value = {"type": "result", "exit_code": 1}
 
         result = download_content(
             url="https://youtube.com/watch?v=failed",
@@ -321,23 +317,17 @@ class TestDownloadContent:
 
         assert result is False
 
-    @patch("vmget.downloader.YoutubeDL")
+    @patch("vmget.downloader._run_ytdlp_worker")
     @patch("vmget.downloader.get_media_info", return_value=VideoInfo("Test Video"))
     def test_partial_download_is_reported(
-        self, mock_media_info, mock_ydl_class, tmp_path, capsys
+        self, mock_media_info, mock_worker, tmp_path, capsys
     ):
-        mock_ydl = MagicMock()
-        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
-        mock_ydl.__exit__ = MagicMock(return_value=False)
-
-        def partial_download(_urls):
-            hook = mock_ydl_class.call_args.args[0]["progress_hooks"][0]
+        def partial_download(_request, hook):
             hook({"status": "finished", "filename": "complete.mp4"})
             hook({"status": "error", "filename": "failed.mp4"})
-            return 1
+            return {"type": "result", "exit_code": 1}
 
-        mock_ydl.download.side_effect = partial_download
-        mock_ydl_class.return_value = mock_ydl
+        mock_worker.side_effect = partial_download
 
         result = download_content(
             url="https://youtube.com/watch?v=test",
@@ -349,7 +339,7 @@ class TestDownloadContent:
         captured = capsys.readouterr()
         assert "Partial download: 1 file(s) completed" in captured.err
 
-    @patch("vmget.downloader.YoutubeDL")
+    @patch("vmget.downloader._run_ytdlp_worker")
     @patch(
         "vmget.downloader.get_media_info",
         return_value=PlaylistInfo(
@@ -360,20 +350,14 @@ class TestDownloadContent:
         ),
     )
     def test_partial_playlist_failure_reports_completed_entries(
-        self, mock_media_info, mock_ydl_class, tmp_path, capsys
+        self, mock_media_info, mock_worker, tmp_path, capsys
     ):
-        mock_ydl = MagicMock()
-        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
-        mock_ydl.__exit__ = MagicMock(return_value=False)
-
-        def partial_playlist_download(_urls):
-            hook = mock_ydl_class.call_args.args[0]["progress_hooks"][0]
+        def partial_playlist_download(_request, hook):
             hook({"status": "finished", "filename": "entry-1.mp4"})
             hook({"status": "error", "filename": "entry-2.mp4"})
-            return 1
+            return {"type": "result", "exit_code": 1}
 
-        mock_ydl.download.side_effect = partial_playlist_download
-        mock_ydl_class.return_value = mock_ydl
+        mock_worker.side_effect = partial_playlist_download
 
         result = download_content(
             url="https://youtube.com/playlist?list=test",
@@ -386,22 +370,16 @@ class TestDownloadContent:
         assert "Partial download: 1 file(s) completed" in captured.err
         assert "Download ended with exit code 1" in captured.err
 
-    @patch("vmget.downloader.YoutubeDL")
+    @patch("vmget.downloader._run_ytdlp_worker")
     @patch("vmget.downloader.get_media_info", return_value=VideoInfo("Test Video"))
     def test_interrupted_download_reports_completed_files(
-        self, mock_media_info, mock_ydl_class, tmp_path, capsys
+        self, mock_media_info, mock_worker, tmp_path, capsys
     ):
-        mock_ydl = MagicMock()
-        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
-        mock_ydl.__exit__ = MagicMock(return_value=False)
-
-        def interrupt_after_one_file(_urls):
-            hook = mock_ydl_class.call_args.args[0]["progress_hooks"][0]
+        def interrupt_after_one_file(_request, hook):
             hook({"status": "finished", "filename": "complete.mp4"})
             raise KeyboardInterrupt
 
-        mock_ydl.download.side_effect = interrupt_after_one_file
-        mock_ydl_class.return_value = mock_ydl
+        mock_worker.side_effect = interrupt_after_one_file
 
         result = download_content(
             url="https://youtube.com/watch?v=test",
@@ -415,41 +393,32 @@ class TestDownloadContent:
         assert "Download cancelled by user" in captured.err
 
     def test_default_quality_for_mp4(self, tmp_path, capsys):
-        with patch("vmget.downloader.YoutubeDL") as mock_ydl_class:
+        with patch(
+            "vmget.downloader._run_ytdlp_worker",
+            return_value={"type": "result", "exit_code": 0},
+        ):
             with patch(
                 "vmget.downloader.get_media_info",
                 return_value=VideoInfo(
                     "Test Video", duration=120, uploader="Test Channel"
                 ),
             ):
-                    mock_ydl = MagicMock()
-                    mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
-                    mock_ydl.__exit__ = MagicMock(return_value=False)
-                    mock_ydl_class.return_value = mock_ydl
+                download_content(
+                    url="https://youtube.com/watch?v=test",
+                    file_format="mp4",
+                    quality=None,
+                    output_dir=str(tmp_path),
+                )
 
-                    download_content(
-                        url="https://youtube.com/watch?v=test",
-                        file_format="mp4",
-                        quality=None,  # No quality specified
-                        output_dir=str(tmp_path),
-                    )
+                assert "defaulting to 720p" in capsys.readouterr().out
 
-                    captured = capsys.readouterr()
-                    assert "defaulting to 720p" in captured.out
-
-    @patch("vmget.downloader.YoutubeDL")
+    @patch("vmget.downloader._run_ytdlp_worker")
     @patch("vmget.downloader.get_media_info")
-    def test_no_playlist_option(
-        self, mock_media_info, mock_ydl_class, tmp_path
-    ):
+    def test_no_playlist_option(self, mock_media_info, mock_worker, tmp_path):
         mock_media_info.return_value = VideoInfo(
             "Test Video", duration=120, uploader="Test Channel"
         )
-
-        mock_ydl = MagicMock()
-        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
-        mock_ydl.__exit__ = MagicMock(return_value=False)
-        mock_ydl_class.return_value = mock_ydl
+        mock_worker.return_value = {"type": "result", "exit_code": 0}
 
         download_content(
             url="https://youtube.com/watch?v=test&list=playlist",
@@ -458,9 +427,8 @@ class TestDownloadContent:
             no_playlist=True,
         )
 
-        # Verify noplaylist option was set
-        call_args = mock_ydl_class.call_args
-        assert call_args[0][0].get("noplaylist") is True
+        worker_request = mock_worker.call_args.args[0]
+        assert worker_request["options"].get("noplaylist") is True
 
 
 class TestIsAudioFormat:

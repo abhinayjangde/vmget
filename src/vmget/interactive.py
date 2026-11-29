@@ -7,6 +7,7 @@ from vmget.config import (
 )
 from vmget.colors import info, warning, error, highlight, bold
 from vmget.models import InteractiveOptions
+from vmget.utils import redact_url
 
 
 def prompt_input(message: str, default: str | None = None) -> str:
@@ -156,7 +157,7 @@ def run_interactive_mode() -> InteractiveOptions | None:
         # Summary
         print(bold("═" * 50))
         print(bold("Download Summary:"))
-        print(f"  URL:       {highlight(url)}")
+        print(f"  URL:       {highlight(redact_url(url))}")
         print(f"  Format:    {highlight(file_format.upper())}")
         if quality:
             print(f"  Quality:   {highlight(quality)}")

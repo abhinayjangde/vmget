@@ -6,6 +6,46 @@ import sys
 from datetime import datetime, timezone
 from typing import Any
 
+from vmget.utils import redact_sensitive_text
+
+
+_SENSITIVE_CONTEXT_TERMS = (
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "cookie",
+    "credential",
+    "signature",
+    "session",
+)
+
+
+def _redact_context(value: Any, key: str = "") -> Any:
+    normalized_key = key.lower().replace("-", "_")
+    if (
+        normalized_key in {
+            "auth",
+            "authorization",
+            "proxy_authorization",
+            "key",
+            "api_key",
+            "apikey",
+            "sig",
+            "code",
+        }
+        or normalized_key.endswith("_key")
+        or any(term in normalized_key for term in _SENSITIVE_CONTEXT_TERMS)
+    ):
+        return "[REDACTED]"
+    if isinstance(value, str):
+        return redact_sensitive_text(value)
+    if isinstance(value, dict):
+        return {name: _redact_context(item, str(name)) for name, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact_context(item) for item in value]
+    return value
+
 
 class JsonLogFormatter(logging.Formatter):
     """Format log records as one JSON object per line."""
@@ -17,13 +57,15 @@ class JsonLogFormatter(logging.Formatter):
             ).isoformat(),
             "level": record.levelname.lower(),
             "logger": record.name,
-            "event": record.getMessage(),
+            "event": redact_sensitive_text(record.getMessage()),
         }
         context = getattr(record, "event_data", None)
         if isinstance(context, dict):
-            event["context"] = context
+            event["context"] = _redact_context(context)
         if record.exc_info:
-            event["exception"] = self.formatException(record.exc_info)
+            event["exception"] = redact_sensitive_text(
+                self.formatException(record.exc_info)
+            )
         return json.dumps(event, ensure_ascii=False, default=str)
 
 

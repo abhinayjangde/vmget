@@ -8,7 +8,7 @@ authors = [
 readme = "readme.md"
 requires-python = ">=3.11"
 dependencies = [
-    "yt-dlp>=2024.0.0",
+    "yt-dlp>=2026.7.4",
 ]
 license = { text = "MIT" }
 keywords = ["youtube", "download", "video", "audio", "yt-dlp", "cli"]
@@ -31,12 +31,14 @@ vmget = "vmget.cli:main"
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8.0.0",
+    "pytest>=9.0.3",
     "pytest-cov>=4.0.0",
     "pytest-mock>=3.12.0",
     "pyinstaller>=6.15.0",
     "mypy>=1.13",
     "ruff>=0.14.0",
+    "pygments>=2.20.0",
+    "setuptools>=84.1.0",
 ]
 
 [project.urls]

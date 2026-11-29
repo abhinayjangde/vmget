@@ -5,8 +5,12 @@ import pytest
 from unittest.mock import patch, MagicMock
 
 from vmget.utils import (
+    _SafeRedirectHandler,
     sanitize_filename,
     validate_url,
+    redact_url,
+    redact_sensitive_text,
+    is_path_within_directory,
     parse_playlist_items,
     ensure_directory,
     check_ffmpeg,
@@ -93,6 +97,51 @@ class TestValidateUrl:
 
     def test_rejects_invalid_port(self):
         assert validate_url("https://example.com:invalid/video") is not None
+
+    def test_rejects_control_characters(self):
+        assert validate_url("https://example.com/video\nAuthorization: secret") is not None
+
+
+class TestSensitiveDataRedaction:
+    def test_redacts_credentials_and_authentication_query_parameters(self):
+        url = (
+            "https://alice:password@example.com/watch?v=abc"
+            "&access_token=secret&list=public"
+        )
+
+        result = redact_url(url)
+
+        assert result == (
+            "https://example.com/watch?v=abc"
+            "&access_token=%5BREDACTED%5D&list=public"
+        )
+        assert "alice" not in result
+        assert "password" not in result
+        assert "secret" not in result
+
+    def test_redacts_authentication_headers_and_urls(self):
+        text = (
+            "Authorization: Bearer secret\n"
+            "Request https://example.com/video?token=private"
+        )
+
+        result = redact_sensitive_text(text)
+
+        assert "Bearer secret" not in result
+        assert "token=private" not in result
+        assert "[REDACTED]" in result
+
+
+class TestSafeOutputPath:
+    def test_accepts_paths_beneath_output_directory(self, tmp_path):
+        candidate = tmp_path / "nested" / "video.mp4"
+
+        assert is_path_within_directory(str(tmp_path), str(candidate))
+
+    def test_rejects_path_traversal_outside_output_directory(self, tmp_path):
+        candidate = tmp_path.parent / "outside.mp4"
+
+        assert not is_path_within_directory(str(tmp_path), str(candidate))
 
 
 class TestParsePlaylistItems:
@@ -293,20 +342,26 @@ class TestReadUrlsFromFile:
 class TestExpandUrl:
     """Tests for expand_url function."""
 
-    @patch("urllib.request.urlopen")
-    def test_expands_amzn_in_url(self, mock_urlopen):
+    @patch("urllib.request.build_opener")
+    def test_expands_amzn_in_url(self, mock_build_opener):
         mock_response = MagicMock()
-        mock_response.url = "https://www.amazon.in/dp/B0CTS2TTVM"
-        mock_urlopen.return_value.__enter__.return_value = mock_response
+        mock_response.geturl.return_value = "https://www.amazon.in/dp/B0CTS2TTVM"
+        mock_opener = mock_build_opener.return_value
+        mock_opener.open.return_value.__enter__.return_value = mock_response
 
         result = expand_url("https://amzn.in/d/02wl4mYI")
-        assert result == "https://www.amazon.in/dp/B0CTS2TTVM"
 
-    @patch("urllib.request.urlopen")
-    def test_expands_amzn_com_url(self, mock_urlopen):
+        assert result == "https://www.amazon.in/dp/B0CTS2TTVM"
+        mock_opener.open.assert_called_once()
+        assert mock_opener.open.call_args.kwargs["timeout"] == 10
+
+    @patch("urllib.request.build_opener")
+    def test_expands_amzn_com_url(self, mock_build_opener):
         mock_response = MagicMock()
-        mock_response.url = "https://www.amazon.com/dp/B08N5WRWNW"
-        mock_urlopen.return_value.__enter__.return_value = mock_response
+        mock_response.geturl.return_value = "https://www.amazon.com/dp/B08N5WRWNW"
+        mock_build_opener.return_value.open.return_value.__enter__.return_value = (
+            mock_response
+        )
 
         result = expand_url("https://amzn.to/abc123")
         assert result == "https://www.amazon.com/dp/B08N5WRWNW"
@@ -315,20 +370,66 @@ class TestExpandUrl:
         result = expand_url("https://youtube.com/watch?v=abc123")
         assert result == "https://youtube.com/watch?v=abc123"
 
-    @patch("urllib.request.urlopen")
-    def test_returns_original_and_logs_on_network_error(self, mock_urlopen, capsys):
+    @patch("urllib.request.build_opener")
+    def test_returns_original_and_logs_on_network_error(
+        self, mock_build_opener, capsys
+    ):
         configure_logging(verbose=True)
-        mock_urlopen.side_effect = OSError("Network error")
+        mock_build_opener.return_value.open.side_effect = OSError("Network error")
 
         result = expand_url("https://amzn.in/d/02wl4mYI")
         assert result == "https://amzn.in/d/02wl4mYI"
         assert "short_url_expansion_failed" in capsys.readouterr().err
 
-    @patch("urllib.request.urlopen")
-    def test_handles_no_redirect(self, mock_urlopen):
+    @patch("urllib.request.build_opener")
+    def test_handles_no_redirect(self, mock_build_opener):
         mock_response = MagicMock()
-        mock_response.url = "https://amzn.in/d/02wl4mYI"
-        mock_urlopen.return_value.__enter__.return_value = mock_response
+        mock_response.geturl.return_value = "https://amzn.in/d/02wl4mYI"
+        mock_build_opener.return_value.open.return_value.__enter__.return_value = (
+            mock_response
+        )
 
         result = expand_url("https://amzn.in/d/02wl4mYI")
         assert result == "https://amzn.in/d/02wl4mYI"
+
+
+class TestSafeRedirectHandler:
+    @pytest.mark.parametrize(
+        "source,target",
+        [
+            ("https://short.example/path", "http://example.com/video"),
+            ("https://short.example/path", "file:///etc/passwd"),
+            ("https://short.example/path", "https://127.0.0.1/admin"),
+            ("https://short.example/path", "https://localhost/admin"),
+        ],
+    )
+    def test_rejects_unsafe_redirect_targets(self, source, target):
+        from email.message import Message
+        from urllib.request import Request
+
+        handler = _SafeRedirectHandler()
+
+        result = handler.redirect_request(
+            Request(source), None, 302, "Found", Message(), target
+        )
+
+        assert result is None
+
+    def test_limits_redirect_count(self):
+        from email.message import Message
+        from urllib.request import Request
+
+        handler = _SafeRedirectHandler(max_redirects=1)
+        headers = Message()
+
+        first = handler.redirect_request(
+            Request("https://short.example/"), None, 302, "Found", headers,
+            "https://one.example/",
+        )
+        second = handler.redirect_request(
+            Request("https://one.example/"), None, 302, "Found", headers,
+            "https://two.example/",
+        )
+
+        assert first is not None
+        assert second is None

@@ -73,6 +73,9 @@ jobs:
         run: |
           uv sync --locked --all-extras
 
+      - name: Audit dependencies
+        run: uv audit --locked --preview-features audit-command
+
       - name: Check lint
         run: uv run ruff check .
 
@@ -81,7 +84,7 @@ jobs:
 
   build:
     name: Build executables
-    needs: [test]
+    needs: [test, lint]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ${{ matrix.os }}
     strategy:
@@ -149,9 +152,26 @@ jobs:
           name: ${{ matrix.asset_name }}
           path: dist/${{ matrix.artifact_name }}
 
+  executable-scan:
+    name: Scan release executables
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download executable artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Scan executables for vulnerabilities
+        uses: anchore/scan-action@v7
+        with:
+          path: ./artifacts
+          fail-build: true
+          severity-cutoff: high
+
   release:
     name: Create Release
-    needs: [build]
+    needs: [build, executable-scan]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

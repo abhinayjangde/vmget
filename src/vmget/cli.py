@@ -22,6 +22,7 @@ from vmget.utils import (
     expand_url,
     parse_playlist_items,
     validate_url,
+    redact_url,
 )
 from vmget.user_config import load_config, get_sample_config, UserConfig
 from vmget.models import DownloadRequest, InteractiveOptions
@@ -31,6 +32,7 @@ from vmget.colors import (
     print_error,
     print_info,
 )
+from vmget.ytdlp_worker import main as run_ytdlp_worker_process
 
 logger = logging.getLogger(__name__)
 
@@ -255,7 +257,7 @@ def _build_download_request(
 
     if not valid_url_count:
         for url, validation_error in invalid_url_errors:
-            print_error(f"Error: {validation_error} ({url})")
+            print_error(f"Error: {validation_error} ({redact_url(url)})")
         return None
 
     return DownloadRequest(
@@ -280,12 +282,12 @@ def _build_interactive_request(
     """Validate interactive inputs and convert them to a download request."""
     validation_error = validate_url(options.url)
     if validation_error:
-        print_error(f"Error: {validation_error} ({options.url})")
+        print_error(f"Error: {validation_error} ({redact_url(options.url)})")
         return None
     expanded_url = expand_url(options.url)
     validation_error = validate_url(expanded_url)
     if validation_error:
-        print_error(f"Error: Expanded URL is invalid ({expanded_url})")
+        print_error(f"Error: Expanded URL is invalid ({redact_url(expanded_url)})")
         return None
     return DownloadRequest(
         urls=(expanded_url,),
@@ -347,8 +349,12 @@ def _run_download_request(request: DownloadRequest) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Parse command-line options and run vmget."""
+    arguments = list(argv) if argv is not None else sys.argv[1:]
+    if arguments == ["--_vmget_worker"]:
+        return run_ytdlp_worker_process()
+
     parser = create_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(arguments)
     configure_logging(verbose=args.verbose, quiet=args.quiet)
 
     if args.show_config:

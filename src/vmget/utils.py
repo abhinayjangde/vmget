@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import http.client
+import ipaddress
 import logging
 import urllib.parse
 import urllib.request
@@ -11,6 +12,19 @@ from urllib.error import URLError
 from vmget.config import SAFE_FILENAME_CHARS
 
 logger = logging.getLogger(__name__)
+
+_SENSITIVE_QUERY_TERMS = (
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "authorization",
+    "cookie",
+    "credential",
+    "accesskey",
+    "signature",
+    "session",
+)
 
 
 def sanitize_filename(filename: str) -> str:
@@ -51,6 +65,8 @@ def sanitize_filename(filename: str) -> str:
 
 def validate_url(url: str) -> str | None:
     """Return a validation error for malformed or non-web URLs."""
+    if any(ord(character) < 32 or ord(character) == 127 for character in url):
+        return "URL contains invalid control characters."
     try:
         parsed = urllib.parse.urlsplit(url.strip())
         if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
@@ -59,6 +75,114 @@ def validate_url(url: str) -> str | None:
     except ValueError:
         return "URL is malformed."
     return None
+
+
+def redact_url(url: str) -> str:
+    """Redact URL credentials and common authentication query parameters."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return "[invalid URL]"
+
+    if not hostname:
+        return "[invalid URL]"
+
+    if ":" in hostname:
+        hostname = f"[{hostname}]"
+    netloc = hostname + (f":{port}" if port is not None else "")
+    query = _redact_query(parsed.query)
+    fragment = _redact_query(parsed.fragment)
+    return urllib.parse.urlunsplit(
+        parsed._replace(netloc=netloc, query=query, fragment=fragment)
+    )
+
+
+def redact_sensitive_text(text: str) -> str:
+    """Redact credentials in URLs and HTTP authentication headers."""
+    text = re.sub(
+        r"(?im)(\b(?:cookie|set-cookie|authorization|proxy-authorization)\s*[:=]\s*)[^\r\n]+",
+        r"\1[REDACTED]",
+        text,
+    )
+    return re.sub(
+        r"https?://[^\s<>\"']+",
+        lambda match: redact_url(match.group(0)),
+        text,
+        flags=re.IGNORECASE,
+    )
+
+
+def _redact_query(query: str) -> str:
+    pairs = urllib.parse.parse_qsl(query, keep_blank_values=True)
+    redacted_pairs = []
+    for key, value in pairs:
+        normalized_key = key.lower().replace("-", "_")
+        is_sensitive = (
+            normalized_key in {"auth", "key", "sig", "api_key", "apikey", "code"}
+            or normalized_key.endswith("_key")
+            or any(term in normalized_key for term in _SENSITIVE_QUERY_TERMS)
+        )
+        redacted_pairs.append((key, "[REDACTED]" if is_sensitive else value))
+    return urllib.parse.urlencode(redacted_pairs)
+
+
+def is_path_within_directory(directory: str, candidate: str) -> bool:
+    """Return whether a resolved path is a file beneath the given directory."""
+    try:
+        root = os.path.normcase(os.path.realpath(os.path.abspath(directory)))
+        path = os.path.normcase(os.path.realpath(os.path.abspath(candidate)))
+        return path != root and os.path.commonpath((root, path)) == root
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _is_safe_redirect(source_url: str, target_url: str) -> bool:
+    try:
+        source = urllib.parse.urlsplit(source_url)
+        target = urllib.parse.urlsplit(target_url)
+        hostname = target.hostname
+        if (
+            target.scheme.lower() not in {"http", "https"}
+            or not hostname
+            or target.username is not None
+            or target.password is not None
+            or (source.scheme.lower() == "https" and target.scheme.lower() != "https")
+        ):
+            return False
+        if hostname.lower() == "localhost" or hostname.lower().endswith(".localhost"):
+            return False
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            return True
+        return address.is_global
+    except ValueError:
+        return False
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Limit redirects to safe web URLs and prevent HTTPS downgrade redirects."""
+
+    def __init__(self, max_redirects: int = 5):
+        super().__init__()
+        self.max_redirects = max_redirects
+        self.redirect_count = 0
+
+    def redirect_request(
+        self, request, file_pointer, code, message, headers, new_url
+    ):
+        target_url = urllib.parse.urljoin(request.full_url, new_url)
+        if (
+            self.redirect_count >= self.max_redirects
+            or not _is_safe_redirect(request.full_url, target_url)
+        ):
+            return None
+        self.redirect_count += 1
+        return super().redirect_request(
+            request, file_pointer, code, message, headers, target_url
+        )
 
 
 def parse_playlist_items(items: str) -> list[tuple[int, int]]:
@@ -84,7 +208,7 @@ def parse_playlist_items(items: str) -> list[tuple[int, int]]:
     return ranges
 
 
-def ensure_directory(path: str) -> bool:
+def ensure_directory(path: str | None) -> bool:
     """Create directory if it doesn't exist.
 
     Args:
@@ -106,7 +230,9 @@ def ensure_directory(path: str) -> bool:
         return False
 
     try:
-        os.makedirs(path)
+        os.makedirs(path, exist_ok=True)
+        if not os.path.isdir(path):
+            return False
         from vmget.colors import info, highlight
 
         print(f"{info('Created directory:')} {highlight(path)}")
@@ -257,10 +383,17 @@ def expand_url(url: str) -> str:
 
     host = None
     try:
-        parsed = urllib.parse.urlparse(url)
-        host = parsed.netloc
-        if parsed.netloc.lower() in known_shorteners or any(
-            parsed.netloc.lower().endswith("." + s) for s in known_shorteners
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname
+        if (
+            validate_url(url) is None
+            and parsed.username is None
+            and parsed.password is None
+            and host is not None
+            and (
+                host.lower() in known_shorteners
+                or any(host.lower().endswith("." + shortener) for shortener in known_shorteners)
+            )
         ):
             request = urllib.request.Request(
                 url,
@@ -268,13 +401,17 @@ def expand_url(url: str) -> str:
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
                 },
             )
-            with urllib.request.urlopen(request, timeout=10) as response:
-                expanded = response.url
+            opener = urllib.request.build_opener(_SafeRedirectHandler())
+            with opener.open(request, timeout=10) as response:
+                expanded = response.geturl()
+                if validate_url(expanded) is not None:
+                    return url
                 if expanded and expanded != url:
                     from vmget.colors import info, highlight
 
                     print(
-                        f"{info('Expanded URL:')} {highlight(url)} -> {highlight(expanded)}"
+                        f"{info('Expanded URL:')} {highlight(redact_url(url))} -> "
+                        f"{highlight(redact_url(expanded))}"
                     )
                     return expanded
     except (URLError, http.client.HTTPException, OSError, ValueError) as exc:

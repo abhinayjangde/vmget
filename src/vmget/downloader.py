@@ -1,11 +1,12 @@
 """Core download functionality for vmget."""
 
 import os
+import signal
+import subprocess
 import sys
+import json
 import logging
-from collections.abc import Mapping
 from typing import Any
-from yt_dlp import YoutubeDL
 import yt_dlp
 
 from vmget.config import (
@@ -23,6 +24,8 @@ from vmget.utils import (
     format_time,
     parse_playlist_items,
     validate_url,
+    redact_sensitive_text,
+    redact_url,
 )
 from vmget.models import DownloadSummary, PlaylistInfo, VideoInfo
 from vmget.colors import (
@@ -40,12 +43,163 @@ from vmget.colors import (
 
 logger = logging.getLogger(__name__)
 
+def _worker_command() -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--_vmget_worker"]
+    return [sys.executable, "-I", "-m", "vmget.ytdlp_worker"]
+
+
+def _terminate_worker(process: subprocess.Popen[str]) -> None:
+    if process.poll() is not None:
+        return
+
+    if os.name == "nt":
+        try:
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+        except OSError:
+            process.terminate()
+    else:
+        kill_process_group = getattr(os, "killpg", None)
+        if kill_process_group is None:
+            process.terminate()
+        else:
+            try:
+                kill_process_group(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+    try:
+        process.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            process.kill()
+        else:
+            kill_process_group = getattr(os, "killpg", None)
+            if kill_process_group is None:
+                process.kill()
+            else:
+                kill_signal = getattr(signal, "SIGKILL", signal.SIGTERM)
+                try:
+                    kill_process_group(process.pid, kill_signal)
+                except ProcessLookupError:
+                    pass
+        process.wait()
+
+
+def _run_ytdlp_worker(
+    request: dict[str, Any], progress_hook: "ProgressHook | None" = None
+) -> dict[str, Any]:
+    """Run yt-dlp in a separate process and consume its structured events."""
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    environment.pop("PYTHONHOME", None)
+    environment["PYTHONNOUSERSITE"] = "1"
+    if hasattr(sys, "_MEIPASS"):
+        environment["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+
+    process_options: dict[str, Any] = {
+        "stdin": subprocess.PIPE,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.DEVNULL,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "bufsize": 1,
+        "env": environment,
+        "shell": False,
+    }
+    if os.name == "nt":
+        process_options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        process_options["start_new_session"] = True
+
+    process = subprocess.Popen(_worker_command(), **process_options)
+    if process.stdin is None or process.stdout is None:
+        _terminate_worker(process)
+        raise yt_dlp.utils.DownloadError("Could not start the isolated yt-dlp worker.")
+
+    result: dict[str, Any] | None = None
+    error_type: str | None = None
+    try:
+        process.stdin.write(json.dumps(request) + "\n")
+        process.stdin.close()
+        for line in process.stdout:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise yt_dlp.utils.DownloadError(
+                    "The isolated yt-dlp worker returned an invalid response."
+                ) from exc
+            if not isinstance(event, dict):
+                raise yt_dlp.utils.DownloadError(
+                    "The isolated yt-dlp worker returned an invalid response."
+                )
+
+            event_type = event.get("type")
+            if event_type == "progress" and progress_hook is not None:
+                data = event.get("data")
+                if isinstance(data, dict):
+                    progress_hook(data)
+            elif event_type == "warning":
+                filename = event.get("filename")
+                printable_name = (
+                    redact_sensitive_text(filename)
+                    if isinstance(filename, str)
+                    else "output file"
+                )
+                print_warning(
+                    f"Warning: {printable_name} already exists; skipping to avoid overwriting."
+                )
+            elif event_type == "rejected":
+                if progress_hook is not None:
+                    progress_hook.error_count += 1
+                print_error("Error: yt-dlp generated an unsafe output path; download rejected.")
+            elif event_type == "error":
+                error_type = str(event.get("error_type", "WorkerError"))
+            elif event_type == "result":
+                result = event
+            else:
+                raise yt_dlp.utils.DownloadError(
+                    "The isolated yt-dlp worker returned an invalid response."
+                )
+        return_code = process.wait()
+    except KeyboardInterrupt:
+        _terminate_worker(process)
+        raise
+    except (BrokenPipeError, OSError, json.JSONDecodeError) as exc:
+        _terminate_worker(process)
+        logger.error(
+            "yt_dlp_worker_failed",
+            extra={"event_data": {"error_type": type(exc).__name__}},
+        )
+        raise yt_dlp.utils.DownloadError(
+            "The isolated yt-dlp worker could not complete its operation."
+        ) from exc
+    except yt_dlp.utils.DownloadError:
+        _terminate_worker(process)
+        raise
+
+    if return_code != 0 or result is None or error_type:
+        logger.error(
+            "yt_dlp_worker_failed",
+            extra={
+                "event_data": {
+                    "error_type": error_type or "WorkerProcessError",
+                    "exit_code": return_code,
+                }
+            },
+        )
+        raise yt_dlp.utils.DownloadError(
+            f"The isolated yt-dlp worker failed ({error_type or return_code})."
+        )
+    return result
+
 
 class ProgressHook:
     """Progress hook for displaying download progress."""
 
     def __init__(self, output_dir: str | None = None, show_progress: bool = True):
-        self.current_file = None
+        self.current_file: str | None = None
         self.last_percent = -1
         self.output_dir = output_dir
         self.show_progress = show_progress
@@ -69,7 +223,7 @@ class ProgressHook:
 
     def _show_progress(self, d: dict) -> None:
         """Display download progress bar."""
-        filename = d.get("filename", "Unknown")
+        filename = redact_sensitive_text(d.get("filename", "Unknown"))
 
         # Get progress info
         total = d.get("total_bytes") or d.get("total_bytes_estimate", 0)
@@ -116,7 +270,7 @@ class ProgressHook:
     def _show_finished(self, d: dict) -> None:
         """Display download finished message."""
         filepath = d.get("filename", "Unknown")
-        filename = os.path.basename(filepath)
+        filename = redact_sensitive_text(os.path.basename(filepath))
         total = d.get("total_bytes", 0)
 
         # Track downloaded files for final summary
@@ -137,23 +291,26 @@ class ProgressHook:
 
 def get_media_info(url: str) -> VideoInfo | PlaylistInfo | None:
     """Extract typed video or playlist information without downloading."""
-    ydl_opts = {"quiet": True, "extract_flat": True, "no_warnings": True}
-    with YoutubeDL(ydl_opts) as ydl:
-        raw_info = ydl.extract_info(url, download=False)
-
-    if not isinstance(raw_info, Mapping):
+    response = _run_ytdlp_worker({"mode": "metadata", "url": url})
+    media = response.get("media")
+    if not isinstance(media, dict):
         return None
-    if raw_info.get("_type") == "playlist":
+    data = media.get("data")
+    if not isinstance(data, dict):
+        return None
+    if media.get("type") == "playlist":
         logger.debug(
             "media_metadata_extracted",
             extra={"event_data": {"media_type": "playlist"}},
         )
-        return PlaylistInfo.from_yt_dlp(raw_info)
+        return PlaylistInfo(**data)
     logger.debug(
         "media_metadata_extracted",
         extra={"event_data": {"media_type": "video"}},
     )
-    return VideoInfo.from_yt_dlp(raw_info)
+    if media.get("type") == "video":
+        return VideoInfo(**data)
+    return None
 
 
 def get_playlist_info(url: str) -> PlaylistInfo | None:
@@ -170,7 +327,7 @@ def get_video_info(url: str) -> VideoInfo | None:
 
 def display_video_info(video_info: VideoInfo) -> None:
     """Display video information before downloading."""
-    title = video_info.title
+    title = redact_sensitive_text(video_info.title)
     duration = video_info.duration
     uploader = video_info.uploader or video_info.channel
     view_count = video_info.view_count
@@ -180,7 +337,7 @@ def display_video_info(video_info: VideoInfo) -> None:
     print(f"  {bold('Title:')}    {highlight(title)}")
 
     if uploader:
-        print(f"  {bold('Channel:')}  {uploader}")
+        print(f"  {bold('Channel:')}  {redact_sensitive_text(uploader)}")
 
     if duration:
         print(f"  {bold('Duration:')} {format_time(duration)}")
@@ -246,6 +403,13 @@ def build_ydl_options(
         "quiet": True,
         "no_warnings": True,
         "continuedl": resume_download,
+        "overwrites": False,
+        "windowsfilenames": True,
+        "socket_timeout": 15,
+        "retries": 3,
+        "ignoreconfig": True,
+        "no_call_home": True,
+        "cachedir": False,
     }
     if download_archive:
         ydl_opts["download_archive"] = download_archive
@@ -386,7 +550,7 @@ def download_content(
 
     validation_error = validate_url(url)
     if validation_error:
-        print_error(f"Error: {validation_error} ({url})")
+        print_error(f"Error: {validation_error} ({redact_url(url)})")
         return False
 
     if playlist_items:
@@ -413,6 +577,11 @@ def download_content(
     # Set default output directory
     if not output_dir:
         output_dir = os.getcwd()
+    try:
+        output_dir = os.path.abspath(os.path.expanduser(output_dir))
+    except (OSError, ValueError):
+        print_error("Error: The output directory path is invalid.")
+        return False
 
     # Ensure output directory exists
     if not ensure_directory(output_dir):
@@ -436,7 +605,10 @@ def download_content(
             "metadata_extraction_failed",
             extra={"event_data": {"error_type": type(exc).__name__}},
         )
-        print_error(f"\nCould not retrieve media information: {exc}")
+        print_error(
+            f"\nCould not retrieve media information: "
+            f"{redact_sensitive_text(str(exc))}"
+        )
         return False
 
     playlist_info = (
@@ -465,7 +637,7 @@ def download_content(
         print(f"{info('Total videos in playlist:')} {highlight(str(video_count))}")
 
         # Create subfolder for playlist
-        safe_title = sanitize_filename(playlist_title)
+        safe_title = sanitize_filename(redact_sensitive_text(playlist_title))
         playlist_id = playlist_info.playlist_id
         if playlist_id:
             safe_title = f"{safe_title} [{sanitize_filename(str(playlist_id))}]"
@@ -528,59 +700,73 @@ def download_content(
                 f"\nDownload failed with {progress_hook.error_count} "
                 "progress-hook error(s); no files completed."
             )
-        print_error(message)
+        print_error(redact_sensitive_text(message))
 
     # Execute download
     try:
-        with YoutubeDL(ydl_opts) as ydl:
-            print(f"{info('Downloading from:')} {dim(url)}")
-            format_display = f"{highlight(file_format.upper())}" + (
-                f" @ {highlight(quality)}"
-                if quality and not is_audio_format(file_format)
-                else ""
-            )
-            print(f"{info('Format:')} {format_display}")
-            print()
-            logger.info(
-                "download_started",
-                extra={
-                    "event_data": {
-                        "file_format": file_format,
-                        "is_playlist": playlist_info is not None,
-                    }
-                },
-            )
-            result = ydl.download([url])
-            if result != 0 or progress_hook.error_count:
-                report_failure(f"\nDownload ended with exit code {result}.")
-                return False
+        print(f"{info('Downloading from:')} {dim(redact_url(url))}")
+        format_display = f"{highlight(file_format.upper())}" + (
+            f" @ {highlight(quality)}"
+            if quality and not is_audio_format(file_format)
+            else ""
+        )
+        print(f"{info('Format:')} {format_display}")
+        print()
+        logger.info(
+            "download_started",
+            extra={
+                "event_data": {
+                    "file_format": file_format,
+                    "is_playlist": playlist_info is not None,
+                }
+            },
+        )
+        worker_options = {
+            key: value for key, value in ydl_opts.items() if key != "progress_hooks"
+        }
+        worker_result = _run_ytdlp_worker(
+            {
+                "mode": "download",
+                "urls": [url],
+                "options": worker_options,
+                "output_dir": output_dir,
+            },
+            progress_hook,
+        )
+        result = worker_result.get("exit_code")
+        if not isinstance(result, int):
+            report_failure("\nThe isolated yt-dlp worker returned no exit code.")
+            return False
+        if result != 0 or progress_hook.error_count:
+            report_failure(f"\nDownload ended with exit code {result}.")
+            return False
 
-            # Show completion message with file path
-            print()
-            print_success("Download completed successfully!")
-            print(f"{info('Saved to:')} {highlight(os.path.abspath(output_dir))}")
-            logger.info(
-                "download_completed",
-                extra={
-                    "event_data": {
-                        "file_format": file_format,
-                        "completed_files": len(progress_hook.downloaded_files),
-                    }
-                },
-            )
+        print()
+        print_success("Download completed successfully!")
+        print(f"{info('Saved to:')} {highlight(os.path.abspath(output_dir))}")
+        logger.info(
+            "download_completed",
+            extra={
+                "event_data": {
+                    "file_format": file_format,
+                    "completed_files": len(progress_hook.downloaded_files),
+                }
+            },
+        )
 
-            # List downloaded files if available
-            if progress_hook and progress_hook.downloaded_files:
-                if len(progress_hook.downloaded_files) == 1:
-                    final_file = progress_hook.downloaded_files[0]
-                    print(f"{info('File:')} {highlight(os.path.basename(final_file))}")
+        if len(progress_hook.downloaded_files) == 1:
+            final_file = progress_hook.downloaded_files[0]
+            print(f"{info('File:')} {highlight(os.path.basename(final_file))}")
 
-            return True
+        return True
     except yt_dlp.utils.DownloadError as e:
-        report_failure(f"\nDownload error: {e}")
+        report_failure(f"\nDownload error: {redact_sensitive_text(str(e))}")
         return False
     except yt_dlp.utils.ExtractorError as e:
-        report_failure(f"\nExtractor error (invalid URL or unsupported site): {e}")
+        report_failure(
+            "\nExtractor error (invalid URL or unsupported site): "
+            f"{redact_sensitive_text(str(e))}"
+        )
         return False
     except KeyboardInterrupt:
         logger.warning("download_interrupted")
@@ -590,7 +776,7 @@ def download_content(
             print_warning("\n\nDownload cancelled by user.")
         return False
     except OSError as e:
-        report_failure(f"\nDownload I/O error: {e}")
+        report_failure(f"\nDownload I/O error: {redact_sensitive_text(str(e))}")
         return False
 
 
@@ -662,12 +848,12 @@ def download_multiple(
     if failed_urls:
         print_error("Failed URL(s):")
         for failed_url in failed_urls:
-            print_error(f"  - {failed_url}")
+            print_error(f"  - {redact_url(failed_url)}")
 
     summary = DownloadSummary(
         successful=successful,
         failed=failed,
-        failed_urls=tuple(failed_urls),
+        failed_urls=tuple(redact_url(url) for url in failed_urls),
     )
     logger.info(
         "download_batch_completed",
