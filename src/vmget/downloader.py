@@ -58,7 +58,7 @@ def _terminate_worker(process: subprocess.Popen[str]) -> None:
 
     if os.name == "nt":
         try:
-            process.send_signal(signal.CTRL_BREAK_EVENT)
+            process.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM))
         except OSError:
             process.terminate()
     else:
@@ -112,7 +112,9 @@ def _run_ytdlp_worker(
         "shell": False,
     }
     if os.name == "nt":
-        process_options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        process_options["creationflags"] = getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+        )
     else:
         process_options["start_new_session"] = True
 
