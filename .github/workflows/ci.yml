@@ -142,7 +142,7 @@ jobs:
           uv run pyinstaller --clean --noconfirm --onefile --name ${{ matrix.build_name }} src/vmget/__main__.py
 
       - name: Attest executable provenance
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/${{ matrix.artifact_name }}
 
