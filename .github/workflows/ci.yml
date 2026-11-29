@@ -198,7 +198,6 @@ jobs:
         with:
           files: |
             artifacts/**/*
-            artifacts/SHA256SUMS
           generate_release_notes: true
           draft: false
           prerelease: false
