@@ -2,7 +2,7 @@
 
 import pytest
 import json
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 from vmget.cli import create_parser, main
 from vmget.user_config import UserConfig

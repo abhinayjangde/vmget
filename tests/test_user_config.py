@@ -1,9 +1,8 @@
 """Tests for vmget user_config module."""
 
 import os
-import pytest
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 from vmget.user_config import (
     UserConfig,

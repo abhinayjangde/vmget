@@ -8,7 +8,6 @@ authors = [
 readme = "readme.md"
 requires-python = ">=3.11"
 dependencies = [
-    "pyinstaller>=6.15.0",
     "yt-dlp>=2024.0.0",
 ]
 license = { text = "MIT" }
@@ -35,8 +34,9 @@ dev = [
     "pytest>=8.0.0",
     "pytest-cov>=4.0.0",
     "pytest-mock>=3.12.0",
-    "pyinstaller>=6.0.0",
+    "pyinstaller>=6.15.0",
     "mypy>=1.13",
+    "ruff>=0.14.0",
 ]
 
 [project.urls]
@@ -63,6 +63,9 @@ mypy_path = "src"
 files = ["src/vmget"]
 ignore_missing_imports = true
 check_untyped_defs = true
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
 
 [tool.coverage.run]
 source = ["src/vmget"]

@@ -34,7 +34,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          uv sync --all-extras
+          uv sync --locked --all-extras
 
       - name: Run tests
         run: |
@@ -71,16 +71,13 @@ jobs:
 
       - name: Install dependencies
         run: |
-          uv sync --all-extras
+          uv sync --locked --all-extras
 
-      - name: Check code formatting (optional)
-        run: |
-          uv run python -c "import vmget; print(f'vmget version: {vmget.__version__}')"
-        continue-on-error: true
+      - name: Check lint
+        run: uv run ruff check .
 
       - name: Run type checks
-        run: |
-          uv run mypy
+        run: uv run mypy
 
   build:
     name: Build executables
@@ -94,14 +91,26 @@ jobs:
             artifact_name: vmget-windows-amd64.exe
             build_name: vmget-windows-amd64
             asset_name: vmget-windows-amd64.exe
+          - os: windows-11-arm
+            artifact_name: vmget-windows-arm64.exe
+            build_name: vmget-windows-arm64
+            asset_name: vmget-windows-arm64.exe
           - os: ubuntu-latest
             artifact_name: vmget-linux-amd64
             build_name: vmget-linux-amd64
             asset_name: vmget-linux-amd64
+          - os: ubuntu-24.04-arm
+            artifact_name: vmget-linux-arm64
+            build_name: vmget-linux-arm64
+            asset_name: vmget-linux-arm64
           - os: macos-latest
             artifact_name: vmget-macos-amd64
             build_name: vmget-macos-amd64
             asset_name: vmget-macos-amd64
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
 
     steps:
       - name: Checkout code
@@ -119,7 +128,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          uv sync --upgrade --all-extras
+          uv sync --locked --all-extras
 
       - name: Verify build dependencies
         run: |
@@ -128,6 +137,11 @@ jobs:
       - name: Build executable with PyInstaller
         run: |
           uv run pyinstaller --clean --noconfirm --onefile --name ${{ matrix.build_name }} src/vmget/__main__.py
+
+      - name: Attest executable provenance
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: dist/${{ matrix.artifact_name }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -155,11 +169,16 @@ jobs:
       - name: Display structure of downloaded files
         run: ls -la artifacts/
 
+      - name: Generate SHA-256 checksums
+        run: |
+          find artifacts -mindepth 2 -type f -print0 | sort -z | xargs -0 sha256sum | sed 's#  artifacts/[^/]*/#  #' > artifacts/SHA256SUMS
+
       - name: Create Release
         uses: softprops/action-gh-release@v1
         with:
-          files: artifacts/**/*
-          overwrite_files: true
+          files: |
+            artifacts/**/*
+            artifacts/SHA256SUMS
           generate_release_notes: true
           draft: false
           prerelease: false
@@ -172,6 +191,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       id-token: write
 
     steps:
@@ -188,11 +208,37 @@ jobs:
         with:
           version: "latest"
 
+      - name: Verify version is not already published
+        run: |
+          python - <<'PY'
+          import os
+          import tomllib
+          import urllib.error
+          import urllib.request
+
+          with open("pyproject.toml", "rb") as project_file:
+              project = tomllib.load(project_file)["project"]
+          package = project["name"].replace("-", "_")
+          version = project["version"]
+          tag = os.environ["GITHUB_REF_NAME"]
+          if tag != f"v{version}":
+              raise SystemExit(f"Release tag {tag} does not match project version {version}")
+          url = f"https://pypi.org/pypi/{package}/{version}/json"
+
+          try:
+              with urllib.request.urlopen(url, timeout=15):
+                  pass
+          except urllib.error.HTTPError as error:
+              if error.code != 404:
+                  raise
+              print(f"{package} {version} is not published yet")
+          else:
+              raise SystemExit(f"{package} {version} is already published")
+          PY
+
       - name: Build package
         run: |
           uv build
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          skip-existing: true

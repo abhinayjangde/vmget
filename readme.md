@@ -39,6 +39,20 @@ pip install pyinstaller
 pyinstaller --onefile --name vmget src/vmget/__main__.py
 ```
 
+### Verifying Release Builds
+
+After downloading the release executables and `SHA256SUMS`, verify their checksums:
+
+```bash
+sha256sum -c SHA256SUMS
+```
+
+Verify the executable's signed build provenance with GitHub CLI:
+
+```bash
+gh attestation verify vmget-linux-amd64 --repo abhinayjangde/vmget
+```
+
 ## Requirements
 
 - Python 3.11 or higher

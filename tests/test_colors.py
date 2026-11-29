@@ -1,9 +1,7 @@
 """Tests for vmget colors module."""
 
 import os
-import sys
-import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 from vmget.colors import (
     Colors,
@@ -14,7 +12,6 @@ from vmget.colors import (
     info,
     highlight,
     bold,
-    dim,
     print_success,
     print_error,
     print_warning,

@@ -8,14 +8,13 @@ from unittest.mock import patch, MagicMock
 from vmget.downloader import (
     get_playlist_info,
     get_video_info,
-    get_media_info,
     build_ydl_options,
     download_content,
     download_multiple,
     is_audio_format,
     ProgressHook,
 )
-from vmget.config import DEFAULT_VIDEO_QUALITY, DEFAULT_AUDIO_QUALITY
+from vmget.config import DEFAULT_AUDIO_QUALITY
 from vmget.models import PlaylistInfo, VideoInfo
 from vmget.logging_utils import configure_logging
 

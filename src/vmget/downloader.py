@@ -12,7 +12,6 @@ from vmget.config import (
     DEFAULT_VIDEO_QUALITY,
     DEFAULT_AUDIO_QUALITY,
     SUPPORTED_FORMATS,
-    VIDEO_FORMATS,
     AUDIO_FORMATS,
     AUDIO_CODEC_MAP,
     PROGRESS_BAR_WIDTH,
@@ -29,7 +28,6 @@ from vmget.models import DownloadSummary, PlaylistInfo, VideoInfo
 from vmget.colors import (
     success,
     error,
-    warning,
     info,
     highlight,
     bold,
@@ -37,7 +35,6 @@ from vmget.colors import (
     print_success,
     print_error,
     print_warning,
-    print_info,
     Colors,
 )
 

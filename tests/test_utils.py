@@ -1,6 +1,5 @@
 """Tests for vmget utility functions."""
 
-import os
 from pathlib import PurePosixPath, PureWindowsPath
 import pytest
 from unittest.mock import patch, MagicMock
