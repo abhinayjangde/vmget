@@ -180,6 +180,31 @@ class TestLoadConfig:
         assert config.format == "mp4"
         assert "config_load_failed" in capsys.readouterr().err
 
+    def test_malformed_config_falls_through_to_next_candidate(self, tmp_path):
+        broken_config = tmp_path / "broken.toml"
+        broken_config.write_text('format = "mp4')
+        valid_config = tmp_path / "valid.toml"
+        valid_config.write_text('format = "webm"\nquality = "1080p"')
+
+        with patch(
+            "vmget.user_config.get_config_paths",
+            return_value=[broken_config, valid_config],
+        ):
+            config = load_config()
+
+        assert config.format == "webm"
+        assert config.quality == "1080p"
+
+    def test_invalid_utf8_config_falls_back_to_defaults(self, tmp_path, capsys):
+        config_file = tmp_path / "invalid-encoding.toml"
+        config_file.write_bytes(b"format = \xff")
+
+        with patch("vmget.user_config.get_config_paths", return_value=[config_file]):
+            config = load_config()
+
+        assert config.format == "mp4"
+        assert "config_load_failed" in capsys.readouterr().err
+
 
 class TestGetSampleConfig:
     """Tests for get_sample_config function."""

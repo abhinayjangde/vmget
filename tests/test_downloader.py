@@ -1,6 +1,7 @@
 """Tests for vmget downloader module."""
 
 import os
+from pathlib import PureWindowsPath
 import pytest
 from unittest.mock import patch, MagicMock
 
@@ -76,6 +77,19 @@ class TestBuildYdlOptions:
 
         assert opts["continuedl"] is False
         assert opts["download_archive"] == str(tmp_path / "archive.txt")
+
+    def test_output_template_handles_native_paths_with_spaces_and_unicode(self, tmp_path):
+        output_dir = tmp_path / "My Videos" / "旅行"
+        opts = build_ydl_options(
+            "mp4", "720p", str(output_dir), is_playlist=False
+        )
+
+        assert opts["outtmpl"] == os.path.join(
+            str(output_dir), "%(title)s [%(id)s].%(ext)s"
+        )
+        assert PureWindowsPath(opts["outtmpl"]).parent == PureWindowsPath(
+            str(output_dir)
+        )
 
 
 class TestGetPlaylistInfo:
@@ -335,6 +349,71 @@ class TestDownloadContent:
         assert result is False
         captured = capsys.readouterr()
         assert "Partial download: 1 file(s) completed" in captured.err
+
+    @patch("vmget.downloader.YoutubeDL")
+    @patch(
+        "vmget.downloader.get_media_info",
+        return_value=PlaylistInfo(
+            title="Mixed Results",
+            playlist_id="playlist-id",
+            entry_count=3,
+            total_items=3,
+        ),
+    )
+    def test_partial_playlist_failure_reports_completed_entries(
+        self, mock_media_info, mock_ydl_class, tmp_path, capsys
+    ):
+        mock_ydl = MagicMock()
+        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
+        mock_ydl.__exit__ = MagicMock(return_value=False)
+
+        def partial_playlist_download(_urls):
+            hook = mock_ydl_class.call_args.args[0]["progress_hooks"][0]
+            hook({"status": "finished", "filename": "entry-1.mp4"})
+            hook({"status": "error", "filename": "entry-2.mp4"})
+            return 1
+
+        mock_ydl.download.side_effect = partial_playlist_download
+        mock_ydl_class.return_value = mock_ydl
+
+        result = download_content(
+            url="https://youtube.com/playlist?list=test",
+            file_format="mp4",
+            output_dir=str(tmp_path),
+        )
+
+        captured = capsys.readouterr()
+        assert result is False
+        assert "Partial download: 1 file(s) completed" in captured.err
+        assert "Download ended with exit code 1" in captured.err
+
+    @patch("vmget.downloader.YoutubeDL")
+    @patch("vmget.downloader.get_media_info", return_value=VideoInfo("Test Video"))
+    def test_interrupted_download_reports_completed_files(
+        self, mock_media_info, mock_ydl_class, tmp_path, capsys
+    ):
+        mock_ydl = MagicMock()
+        mock_ydl.__enter__ = MagicMock(return_value=mock_ydl)
+        mock_ydl.__exit__ = MagicMock(return_value=False)
+
+        def interrupt_after_one_file(_urls):
+            hook = mock_ydl_class.call_args.args[0]["progress_hooks"][0]
+            hook({"status": "finished", "filename": "complete.mp4"})
+            raise KeyboardInterrupt
+
+        mock_ydl.download.side_effect = interrupt_after_one_file
+        mock_ydl_class.return_value = mock_ydl
+
+        result = download_content(
+            url="https://youtube.com/watch?v=test",
+            file_format="mp4",
+            output_dir=str(tmp_path),
+        )
+
+        captured = capsys.readouterr()
+        assert result is False
+        assert "Partial download: 1 file(s) completed" in captured.err
+        assert "Download cancelled by user" in captured.err
 
     def test_default_quality_for_mp4(self, tmp_path, capsys):
         with patch("vmget.downloader.YoutubeDL") as mock_ydl_class:

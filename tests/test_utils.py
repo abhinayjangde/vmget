@@ -1,6 +1,7 @@
 """Tests for vmget utility functions."""
 
 import os
+from pathlib import PurePosixPath, PureWindowsPath
 import pytest
 from unittest.mock import patch, MagicMock
 
@@ -56,6 +57,27 @@ class TestSanitizeFilename:
 
     def test_avoids_windows_reserved_names(self):
         assert sanitize_filename("CON.txt") == "_CON.txt"
+
+    @pytest.mark.parametrize(
+        "filename",
+        [
+            "folder/name",
+            r"folder\name",
+            'name<>:"/\\|?*',
+            "name. ",
+            "COM1.log",
+        ],
+    )
+    def test_sanitized_names_are_safe_for_windows_and_posix(self, filename):
+        sanitized = sanitize_filename(filename)
+
+        assert PureWindowsPath(sanitized).name == sanitized
+        assert PurePosixPath(sanitized).name == sanitized
+        assert not any(character in sanitized for character in '<>:"/\\|?*')
+        assert not sanitized.endswith((".", " "))
+
+    def test_filename_length_is_bounded(self):
+        assert len(sanitize_filename("a" * 300)) <= 180
 
 
 class TestValidateUrl:

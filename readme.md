@@ -325,6 +325,8 @@ Pull requests are welcome! Please ensure:
 3. New features include tests
 4. Type checks pass: `uv run --extra dev mypy`
 
+The default pytest configuration enforces a minimum of 80% total coverage.
+
 ## License
 
 MIT License - see LICENSE file for details.
